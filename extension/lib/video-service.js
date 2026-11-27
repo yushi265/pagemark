@@ -1,4 +1,4 @@
-import { normalizeUrl } from './url.js';
+import { normalizeUrl, isPrivateHost } from './url.js';
 import { mediaKindOf, isYouTubeUrl, REFUSALS, videoFileName } from './media-policy.js';
 import { inspectMedia } from './media-inspect.js';
 import { registerTab, PageChangedError } from './register.js';
@@ -67,10 +67,30 @@ async function setRefererRule(id, hosts, headers = {}) {
   await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id], addRules });
 }
 
-function fetchersFor(ruleId, headers) {
+class PrivateHostError extends Error {
+  constructor() {
+    super('LAN 内のアドレスを指す動画は保存できません');
+    this.name = 'PrivateHostError';
+  }
+}
+
+// プレイリストの中の URL はページ（第三者）が自由に書けるので、拡張の権限と Cookie で取りに行くと、
+// ページ自身からは届かない LAN 内の機器や、利用者がログインしている別のサイトへ要求を送らせられてしまう。
+// LAN 内のページの動画でない限り LAN 内のアドレスには取りに行かない。また利用者が「保存」を押す前の
+// 自動の確認では、Cookie を見つけた動画と同じオリジンにだけ付ける。
+function assertReachable(url, pageUrl) {
+  if (!/^https?:$/.test(new URL(url).protocol)) throw new Error('http(s) 以外の動画は保存できません');
+  if (isPrivateHost(hostOf(url)) && !isPrivateHost(hostOf(pageUrl))) throw new PrivateHostError();
+}
+
+function fetchersFor(ruleId, headers, { pageUrl, cookieOrigin = null }) {
   async function get(url) {
+    assertReachable(url, pageUrl);
     await setRefererRule(ruleId, [hostOf(url)], headers);
-    const res = await fetch(url, { credentials: 'include', cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const credentials = cookieOrigin === null || new URL(url).origin === cookieOrigin ? 'include' : 'omit';
+    const res = await fetch(url, { credentials, cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    // 公開のホストから LAN 内へ転送された中身は使わない（要求そのものは送られてしまうが、結果を拾って読ませない）。
+    assertReachable(res.url, pageUrl);
     if (!res.ok) throw new Error(`取得できませんでした（HTTP ${res.status}）`);
     return res;
   }
@@ -151,13 +171,13 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     };
     list.items.push(item);
     await writeMedia(tabId, list);
-    if (!youtube) inCheck(() => checkMedia(tabId, pageKey, item)).catch(() => {});
+    if (!youtube) inCheck(() => checkMedia(tabId, pageKey, tab.url, item)).catch(() => {});
   }
 
-  async function checkMedia(tabId, pageKey, item) {
+  async function checkMedia(tabId, pageKey, pageUrl, item) {
     let result;
     try {
-      result = await inspectMedia(item, fetchersFor(CHECK_RULE, item.headers));
+      result = await inspectMedia(item, fetchersFor(CHECK_RULE, item.headers, { pageUrl, cookieOrigin: new URL(item.url).origin }));
     } catch (e) {
       result = { ok: false, reason: 'unknown', message: String(e?.message ?? e), covers: [] };
     } finally {
@@ -296,8 +316,10 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     try {
       if (isYouTubeUrl(video.pageUrl) || isYouTubeUrl(video.sourceUrl)) return await fail(db, video.id, { reason: 'youtube' });
       // 見つけた後でプレイリストが差し替わることがあるので、保存を始める前にもう一度断る対象かを確かめる。
-      const info = await inspectMedia({ url: video.sourceUrl, kind: video.kind }, fetchersFor(JOB_RULE, video.headers));
+      const info = await inspectMedia({ url: video.sourceUrl, kind: video.kind }, fetchersFor(JOB_RULE, video.headers, { pageUrl: video.pageUrl }));
       if (!info.ok) return await fail(db, video.id, { reason: info.reason });
+      // セグメントや鍵の取得は offscreen document の Mediabunny が行うので、取りに行く先をここで確かめておく。
+      if (info.hosts.some(isPrivateHost) && !isPrivateHost(hostOf(video.pageUrl))) throw new PrivateHostError();
       await setRefererRule(JOB_RULE, info.hosts, video.headers);
       await db.updateVideo(video.id, {
         status: 'running',
