@@ -5,7 +5,15 @@ import { registerTab, PageChangedError } from './lib/register.js';
 import { badgeFor } from './lib/badge.js';
 import { exportData } from './lib/transfer.js';
 import { loadSettings, SETTINGS_KEY } from './lib/settings.js';
-import { runBackup, nextBackupDelayMinutes, BACKUP_ALARM, BACKUP_STATE_KEY } from './lib/backup.js';
+import {
+  runBackup,
+  finalizeBackup,
+  nextBackupDelayMinutes,
+  BACKUP_ALARM,
+  BACKUP_RETRY_ALARM,
+  BACKUP_RETRY_MINUTES,
+  BACKUP_STATE_KEY,
+} from './lib/backup.js';
 
 const MENU_REGISTER = 'pagemark-register';
 const MENU_OPEN_LIST = 'pagemark-open-list';
@@ -192,20 +200,41 @@ async function scheduleBackup() {
   });
 }
 
+async function backupDeps() {
+  const settings = await loadSettings();
+  return {
+    createExport: async () => exportData(await getDb(), { settings }),
+    downloads: chrome.downloads,
+    storage: chrome.storage.local,
+    settings,
+    extensionId: chrome.runtime.id,
+  };
+}
+
 // アラームと「今すぐ」が重なると、同じ記録を読んだ 2 つの実行が互いの世代管理を上書きするため、順に流す。
 let backupChain = Promise.resolve();
 export function backupNow() {
   const run = backupChain.then(async () => {
-    const settings = await loadSettings();
-    return runBackup({
-      createExport: async () => exportData(await getDb(), { settings }),
-      downloads: chrome.downloads,
-      storage: chrome.storage.local,
-      settings,
-    });
+    const result = await runBackup(await backupDeps());
+    if (result.ok) {
+      await chrome.alarms.clear(BACKUP_RETRY_ALARM);
+      // 手動で取った直後に予定どおりの自動実行が来ると、ほぼ同じ世代が古い復元点を押し出してしまう。
+      await scheduleBackup();
+    } else if (!result.pending) {
+      // 失敗のまま次の周期（最長 1 週間）まで待つと、その間の変更が守られない。
+      await chrome.alarms.create(BACKUP_RETRY_ALARM, { delayInMinutes: BACKUP_RETRY_MINUTES });
+    }
+    return result;
   });
   backupChain = run.catch(() => {});
   return run;
+}
+
+async function settlePendingBackup(downloadId) {
+  const state = (await chrome.storage.local.get(BACKUP_STATE_KEY))[BACKUP_STATE_KEY];
+  const id = downloadId ?? state?.pending?.downloadId;
+  if (id === undefined || id === null || state?.pending?.downloadId !== id) return;
+  await finalizeBackup(await backupDeps(), id);
 }
 
 async function handleMessage(message) {
@@ -283,11 +312,15 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 chrome.runtime.onStartup.addListener(() => {
   refreshAllTabs();
-  scheduleBackup();
+  settlePendingBackup().finally(scheduleBackup);
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === BACKUP_ALARM) backupNow();
+  if (alarm.name === BACKUP_ALARM || alarm.name === BACKUP_RETRY_ALARM) backupNow();
+});
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (delta.state) settlePendingBackup(delta.id);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {

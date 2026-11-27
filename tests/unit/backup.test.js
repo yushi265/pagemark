@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planPrune, pruneBackups, runBackup, backupFilename, nextBackupDelayMinutes, BACKUP_STATE_KEY } from '../../extension/lib/backup.js';
+import { planPrune, pruneBackups, runBackup, finalizeBackup, backupFilename, nextBackupDelayMinutes, BACKUP_STATE_KEY } from '../../extension/lib/backup.js';
 import { sanitizeSettings, DEFAULT_SETTINGS } from '../../extension/lib/settings.js';
 
 function fakeStorage(initial = {}) {
@@ -11,7 +11,7 @@ function fakeStorage(initial = {}) {
   };
 }
 
-function fakeDownloads({ failDownload = null, interrupt = false } = {}) {
+function fakeDownloads({ failDownload = null, interrupt = false, manual = false } = {}) {
   const calls = { download: [], removeFile: [], erase: [] };
   const listeners = new Set();
   let nextId = 100;
@@ -24,7 +24,8 @@ function fakeDownloads({ failDownload = null, interrupt = false } = {}) {
       calls.download.push(opts);
       if (failDownload) throw new Error(failDownload);
       const id = nextId++;
-      items.set(id, { id, state: 'in_progress', filename: `/Users/me/Downloads/${opts.filename}` });
+      items.set(id, { id, state: 'in_progress', filename: `/Users/me/Downloads/${opts.filename}`, byExtensionId: 'EXT', startTime: `s${id}`, exists: true });
+      if (manual) return id;
       setTimeout(() => {
         items.get(id).state = interrupt ? 'interrupted' : 'complete';
         if (interrupt) items.get(id).error = 'FILE_NO_SPACE';
@@ -34,7 +35,10 @@ function fakeDownloads({ failDownload = null, interrupt = false } = {}) {
     },
     search: async ({ id }) => (items.has(id) ? [{ ...items.get(id) }] : []),
     removeFile: async (id) => calls.removeFile.push(id),
-    erase: async ({ id }) => calls.erase.push(id),
+    erase: async ({ id }) => {
+      calls.erase.push(id);
+      items.delete(id);
+    },
   };
 }
 
@@ -48,20 +52,65 @@ describe('世代管理', () => {
     expect(keep.map((r) => r.at)).toEqual([3, 4, 5]);
   });
 
-  it('消すのは記録した downloadId のファイルだけ（ほかのダウンロードには触れない）', async () => {
-    const downloads = fakeDownloads();
-    const recs = [1, 2, 3].map((at) => ({ downloadId: 10 + at, at }));
-    const result = await pruneBackups(downloads, recs, 1);
+  const EXT = 'jnjoeeepffdlghfmjioipjndhpnkphgm';
+  const rec = (id, at) => ({ downloadId: id, at, filename: `/dl/pagemark-backup/b${id}.json`, startTime: `t${id}` });
+  const item = (r, extra = {}) => ({ id: r.downloadId, byExtensionId: EXT, filename: r.filename, startTime: r.startTime, exists: true, ...extra });
+
+  function prunable(itemsById, { removeFails = false } = {}) {
+    const calls = { removeFile: [], erase: [] };
+    return {
+      calls,
+      search: async ({ id }) => (itemsById[id] ? [itemsById[id]] : []),
+      removeFile: async (id) => {
+        if (removeFails) throw new Error('locked');
+        calls.removeFile.push(id);
+      },
+      erase: async ({ id }) => calls.erase.push(id),
+    };
+  }
+
+  it('消すのは記録した自分のバックアップだけ', async () => {
+    const recs = [rec(11, 1), rec(12, 2), rec(13, 3)];
+    const downloads = prunable(Object.fromEntries(recs.map((r) => [r.downloadId, item(r)])));
+    const result = await pruneBackups(downloads, recs, 1, EXT);
     expect(downloads.calls.removeFile).toEqual([11, 12]);
     expect(downloads.calls.erase).toEqual([11, 12]);
     expect(result.kept.map((r) => r.downloadId)).toEqual([13]);
   });
 
-  it('ファイルがすでに消されていても記録は片付ける', async () => {
-    const downloads = { ...fakeDownloads(), removeFile: async () => { throw new Error('gone'); }, erase: async () => {} };
-    const result = await pruneBackups(downloads, [{ downloadId: 1, at: 1 }, { downloadId: 2, at: 2 }], 1);
+  it('履歴の消去で downloadId が再利用され別のファイルを指していたら、ファイルには触れず記録だけ捨てる', async () => {
+    const old = rec(1, 1);
+    const downloads = prunable({
+      1: { id: 1, byExtensionId: undefined, filename: '/dl/大事な資料.pdf', startTime: 'later', exists: true },
+    });
+    const result = await pruneBackups(downloads, [old, rec(2, 2)], 1, EXT);
+    expect(downloads.calls.removeFile).toEqual([]);
+    expect(downloads.calls.erase).toEqual([]);
+    expect(result.forgotten).toEqual([old]);
     expect(result.kept.map((r) => r.downloadId)).toEqual([2]);
-    expect(result.removed.map((r) => r.downloadId)).toEqual([1]);
+  });
+
+  it('同じ拡張の新しいバックアップが古い ID を再利用していても、開始時刻が違えば消さない', async () => {
+    const old = rec(1, 1);
+    const downloads = prunable({ 1: item(old, { startTime: 'newer', filename: '/dl/pagemark-backup/new.json' }) });
+    await pruneBackups(downloads, [old, rec(2, 2)], 1, EXT);
+    expect(downloads.calls.removeFile).toEqual([]);
+  });
+
+  it('消せなかったファイル（ロック中など）の記録は次回に再試行するため残す', async () => {
+    const old = rec(1, 1);
+    const downloads = prunable({ 1: item(old) }, { removeFails: true });
+    const result = await pruneBackups(downloads, [old, rec(2, 2)], 1, EXT);
+    expect(result.kept.map((r) => r.downloadId)).toEqual([1, 2]);
+    expect(downloads.calls.erase).toEqual([]);
+  });
+
+  it('利用者がすでに消したファイルは記録を片付ける', async () => {
+    const old = rec(1, 1);
+    const downloads = prunable({ 1: item(old, { exists: false }) });
+    const result = await pruneBackups(downloads, [old, rec(2, 2)], 1, EXT);
+    expect(downloads.calls.removeFile).toEqual([]);
+    expect(result.removed).toEqual([old]);
   });
 });
 
@@ -73,7 +122,7 @@ describe('runBackup', () => {
     const storage = fakeStorage();
     let t = Date.UTC(2026, 10, 28, 0, 0, 0);
     for (let i = 0; i < 3; i++) {
-      const result = await runBackup({ createExport: exportOf(), downloads, storage, settings, now: () => t });
+      const result = await runBackup({ createExport: exportOf(), downloads, storage, settings, extensionId: 'EXT', now: () => t });
       expect(result.ok).toBe(true);
       t += 3600_000;
     }
@@ -84,6 +133,25 @@ describe('runBackup', () => {
     expect(state.records.map((r) => r.downloadId)).toEqual([101, 102]);
     expect(state.lastSuccessAt).toBe(t - 3600_000);
     expect(state.lastError).toBeNull();
+  });
+
+  it('保存の完了を待つ間に Service Worker が止まっても、後から届いた完了で記録を確定する', async () => {
+    const downloads = fakeDownloads({ manual: true });
+    const storage = fakeStorage();
+    const deps = { createExport: exportOf(5), downloads, storage, settings, extensionId: 'EXT', now: () => 42, downloadTimeoutMs: 20 };
+    const first = await runBackup(deps);
+    expect(first).toMatchObject({ ok: false, pending: true });
+    expect(storage.data[BACKUP_STATE_KEY].pending).toEqual({ downloadId: 100, at: 42, count: 5 });
+    expect(storage.data[BACKUP_STATE_KEY].lastSuccessAt).toBeNull();
+
+    downloads.items.get(100).state = 'complete';
+    const settled = await finalizeBackup({ downloads, storage, settings, extensionId: 'EXT' }, 100);
+    expect(settled).toMatchObject({ ok: true, count: 5 });
+    const state = storage.data[BACKUP_STATE_KEY];
+    expect(state.pending).toBeNull();
+    expect(state.lastSuccessAt).toBe(42);
+    expect(state.records).toEqual([{ downloadId: 100, filename: expect.stringContaining('pagemark-backup/'), startTime: 's100', at: 42, count: 5 }]);
+    expect(await finalizeBackup({ downloads, storage, settings, extensionId: 'EXT' }, 100)).toBeNull();
   });
 
   it('失敗は日時と理由を記録し、前回の成功と記録は残す', async () => {

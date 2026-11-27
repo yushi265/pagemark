@@ -124,7 +124,7 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       }
       setStatus('読み込み中…');
       const result = await importData(db, parsed, mode);
-      // 追加は手元の設定を活かし、置き換えのときだけファイルの設定に戻す。
+      // 追加でファイルの設定まで上書きすると、手元で決めたバックアップの頻度や世代数が黙って変わってしまう。
       if (mode === 'replace' && parsed.settings) await saveSettings(parsed.settings);
       await afterMutation();
       const notes = [];

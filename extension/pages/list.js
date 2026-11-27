@@ -248,10 +248,13 @@ const linkQueue = new LinkCheckQueue({
 });
 
 // 確認中に URL が差し替わった項目は、スクロールなどで再描画されるまで待つと「未確認」のまま残る。
+// 結果処理の中ではまだ同じ ID が実行中扱いで新しい URL を受け付けないため、実行枠が空いてから並べ直す。
 function requeueCurrent(id) {
   linkQueue.forget(id);
-  const bm = state.bookmarks.get(id);
-  if (bm && needsCheck(id)) linkQueue.prioritize([{ id, url: bm.url }]);
+  setTimeout(() => {
+    const bm = state.bookmarks.get(id);
+    if (bm && needsCheck(id)) linkQueue.prioritize([{ id, url: bm.url }]);
+  }, 0);
 }
 
 function needsCheck(id) {
@@ -497,6 +500,7 @@ function openEdit(id) {
   $('edit-url').href = bm.url;
   $('edit-url').textContent = bm.url;
   $('edit-title').value = bm.title;
+  $('edit-title').defaultValue = bm.title;
   fillFolderSelect($('edit-folder'), bm.folderId);
   $('edit-favorite').setAttribute('aria-pressed', String(bm.favorite));
   $('edit-meta').textContent = `登録 ${formatDateTime(bm.createdAt)}`;
@@ -518,8 +522,10 @@ $('edit-recheck').addEventListener('click', async () => {
   renderEditLink(bm.id);
 });
 $('edit-delete').addEventListener('click', async () => {
-  const bm = state.bookmarks.get(editState.id);
-  if (!bm) return;
+  const current = state.bookmarks.get(editState.id);
+  if (!current) return;
+  // 確認文と照合には、ダイアログに出していたページを使う（再読込で差し替わった項目を消さない）。
+  const bm = { ...current, url: editState.url, title: $('edit-title').defaultValue || current.title };
   $('edit-dialog').close('cancel');
   if (!(await confirmDialog('ブックマークを削除', `「${bm.title}」を削除します。元に戻せません。`))) return;
   try {
@@ -606,24 +612,25 @@ async function moveFolder(id, parentId) {
   await afterMutation();
 }
 
-async function moveBookmark(id, folderId) {
+async function moveBookmark(id, folderId, expectedUrl) {
   const bm = state.bookmarks.get(id);
   if (!bm || bm.folderId === folderId) return;
-  await state.db.updateBookmark(id, { folderId });
+  await state.db.updateBookmark(id, { folderId }, { expectedUrl });
   await afterMutation();
 }
 
-async function toggleFavorite(id) {
+async function toggleFavorite(id, expectedUrl) {
   const bm = state.bookmarks.get(id);
   if (!bm) return;
   try {
-    const updated = await state.db.updateBookmark(id, { favorite: !bm.favorite });
+    const updated = await state.db.updateBookmark(id, { favorite: !bm.favorite }, { expectedUrl });
     state.bookmarks.set(id, updated);
     if (state.favOnly) renderView();
     else grid.refresh(id);
     await notifyDataChanged();
   } catch (e) {
     setStatus(`お気に入りを変えられませんでした: ${e.message}`);
+    await reloadData();
   }
 }
 
@@ -712,9 +719,10 @@ $('tree').addEventListener('drop', async (event) => {
   dragging = null;
   try {
     if (current.type === 'folder') await moveFolder(current.id, target);
-    else await moveBookmark(current.id, target);
+    else await moveBookmark(current.id, target, current.url);
   } catch (e) {
     setStatus(`移動できませんでした: ${e.message}`);
+    await reloadData();
   }
 });
 
@@ -729,14 +737,15 @@ $('grid').addEventListener('click', async (event) => {
   if (!button) return;
   const id = button.closest('.card')?.dataset.id;
   if (!id) return;
-  if (button.dataset.action === 'star') await toggleFavorite(id);
+  // 再描画前の古いカードを押したときに、置き換わった別ページを変えないよう、カードに出ていた URL で照合する。
+  if (button.dataset.action === 'star') await toggleFavorite(id, button.closest('.card').querySelector('.title').href);
   else if (button.dataset.action === 'edit') openEdit(id);
 });
 
 $('grid').addEventListener('dragstart', (event) => {
   const card = event.target.closest('.card');
   if (!card) return;
-  dragging = { type: 'bookmark', id: card.dataset.id };
+  dragging = { type: 'bookmark', id: card.dataset.id, url: card.querySelector('.title').href };
   card.classList.add('dragging');
   event.dataTransfer.setData(DRAG_BOOKMARK, card.dataset.id);
   const bm = state.bookmarks.get(card.dataset.id);

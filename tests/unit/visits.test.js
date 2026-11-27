@@ -26,6 +26,10 @@ describe('aggregateVisits', () => {
     expect(result).toEqual({ count: 1, lastVisitTime: load - 27 });
   });
 
+  it('今回の訪問がまだ記録されていなくても、1 秒以上前の前回を今回とみなして落とさない', () => {
+    expect(aggregateVisits([v(1, load - 1400)], load)).toEqual({ count: 1, lastVisitTime: load - 1400 });
+  });
+
   it('再読み込みの訪問は数えない', () => {
     const result = aggregateVisits([v(1, 1000), { visitId: '2', visitTime: 2000, transition: 'reload' }], load);
     expect(result).toEqual({ count: 1, lastVisitTime: 1000 });

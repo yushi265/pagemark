@@ -167,8 +167,14 @@ export class PagemarkDb {
     if (!folders.some((f) => f.id === id)) throw new NotFoundError('フォルダ');
     const ids = descendantIds(folders, id);
     const bookmarkIds = [];
+    const bookmarkKeys = [];
     const byFolder = tx.objectStore('bookmarks').index('folderId');
-    for (const fid of ids) bookmarkIds.push(...(await byFolder.getAllKeys(fid)));
+    for (const fid of ids) {
+      for (const b of await byFolder.getAll(fid)) {
+        bookmarkIds.push(b.id);
+        bookmarkKeys.push(`${b.id}\t${b.url}`);
+      }
+    }
     await tx.done;
     return {
       folderCount: ids.length,
@@ -176,6 +182,7 @@ export class PagemarkDb {
       bookmarkCount: bookmarkIds.length,
       folderIds: ids,
       bookmarkIds,
+      bookmarkKeys,
     };
   }
 
@@ -191,10 +198,11 @@ export class PagemarkDb {
     const ids = descendantIds(folders, id);
     const byFolder = tx.objectStore('bookmarks').index('folderId');
     if (expected) {
+      // ID だけで比べると、置き換え読み込みで同じ ID に入った別ページを確認なしに消してしまう。
       const current = [];
-      for (const fid of ids) current.push(...(await byFolder.getAllKeys(fid)));
+      for (const fid of ids) for (const b of await byFolder.getAll(fid)) current.push(`${b.id}\t${b.url}`);
       const same = (a, b) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
-      if (!same(ids, expected.folderIds) || !same(current, expected.bookmarkIds)) {
+      if (!same(ids, expected.folderIds) || !same(current, expected.bookmarkKeys)) {
         abort(tx);
         throw new ConcurrentChangeError('確認の後でフォルダの中身が変わりました。件数を確かめ直してください');
       }

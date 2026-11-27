@@ -2,17 +2,20 @@ import { normalizeUrl, historySearchText } from './url.js';
 
 // 拡張の Service Worker が眠っていると、タブの読み込みを知らせる tabs.onUpdated は訪問の記録より遅れて届く。
 // 読み込み時刻ちょうどで切ると今回の訪問を「前回」と数えてしまうので、直前のこの幅にある訪問は今回の分とみなす。
-export const LOAD_MATCH_WINDOW_MS = 3000;
+export const LOAD_MATCH_WINDOW_MS = 1000;
+
+// 今回の訪問は読み込みの通知とほぼ同時（小数ミリ秒の差で後のことも多い）に記録されるので、まず通知の直前以後で
+// いちばん近い訪問を今回の分とみなす。広い幅で通知より前の訪問を先に選ぶと、まだ記録されていない今回の代わりに
+// 直前の前回を落としてしまうため、前へさかのぼるのは Service Worker の起動遅れぶんの狭い幅に限る。
+const SAME_MOMENT_MS = 50;
 
 export function currentVisitCutoff(visitTimes, loadStartedAt) {
   if (typeof loadStartedAt !== 'number') return null;
-  // 訪問時刻は小数ミリ秒で、通知の時刻より僅かに後になることもあるため、前後を問わずいちばん近い訪問を今回の分とする。
-  let best = null;
-  for (const t of visitTimes) {
-    if (t < loadStartedAt - LOAD_MATCH_WINDOW_MS) continue;
-    if (best === null || Math.abs(t - loadStartedAt) < Math.abs(best - loadStartedAt)) best = t;
-  }
-  return best === null ? loadStartedAt : Math.min(best, loadStartedAt);
+  const nearest = (list) => list.reduce((best, t) => (best === null || Math.abs(t - loadStartedAt) < Math.abs(best - loadStartedAt) ? t : best), null);
+  const current = nearest(visitTimes.filter((t) => t >= loadStartedAt - SAME_MOMENT_MS));
+  if (current !== null) return Math.min(loadStartedAt, current);
+  const late = nearest(visitTimes.filter((t) => t >= loadStartedAt - LOAD_MATCH_WINDOW_MS));
+  return late === null ? loadStartedAt : late;
 }
 
 export function aggregateVisits(visits, loadStartedAt) {
