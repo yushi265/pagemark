@@ -213,6 +213,7 @@ test.describe('訪問済みバッジ', () => {
     await page.reload();
     await page.goto(`${url}?page=2`);
     await page.reload();
+    await page.goto(url);
     await page.waitForTimeout(300);
     await expect.poll(() => sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId)).toContain('初めて見るページ');
     expect(await sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('');
