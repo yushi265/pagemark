@@ -16,6 +16,11 @@ describe('aggregateVisits', () => {
     expect(result).toEqual({ count: 1, lastVisitTime: 1000 });
   });
 
+  it('ブラウザが忙しく確定の通知が訪問の記録より遅れても、今回の訪問を前回と数えない', () => {
+    const result = aggregateVisits([v(1, 1000), v(2, load - 60)], load);
+    expect(result).toEqual({ count: 1, lastVisitTime: 1000 });
+  });
+
   it('直前に同じページを見ていても、確定にいちばん近い訪問だけを今回の分とする', () => {
     const result = aggregateVisits([v(1, load - 700), v(2, load - 10)], load);
     expect(result).toEqual({ count: 1, lastVisitTime: load - 700 });
@@ -26,8 +31,8 @@ describe('aggregateVisits', () => {
     expect(result).toEqual({ count: 1, lastVisitTime: 1000 });
   });
 
-  it('今回の訪問がまだ記録されていなくても、確定より前の前回を今回とみなして落とさない', () => {
-    expect(aggregateVisits([v(1, load - 200)], load)).toEqual({ count: 1, lastVisitTime: load - 200 });
+  it('今回の訪問がまだ記録されていなくても、1 秒以上前の前回を今回とみなして落とさない', () => {
+    expect(aggregateVisits([v(1, load - 1400)], load)).toEqual({ count: 1, lastVisitTime: load - 1400 });
   });
 
   it('ずっと後に別タブで開いた訪問を、今回の分と取り違えない', () => {
