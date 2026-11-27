@@ -306,3 +306,17 @@ describe('版 1 からの更新', () => {
     }
   });
 });
+
+describe('確認した対象と違うときのタグの削除・統合', () => {
+  it('確認の後で同じタグが別のブックマークに付いたら、削除も統合もせずに知らせる', async () => {
+    const a = await add('https://a.example/', { tags: ['料理'] });
+    const [cooking] = await db.listTags();
+    const target = await db.createTag('レシピ');
+    const confirmed = [a.id];
+    const b = await add('https://b.example/', { tags: ['料理'] });
+    await expect(db.deleteTag(cooking.id, { expectedBookmarkIds: confirmed })).rejects.toThrow(/確かめ直して/);
+    await expect(db.mergeTags(cooking.id, target.id, { expectedBookmarkIds: confirmed })).rejects.toThrow(/確かめ直して/);
+    expect(await tagNamesOf(b.id)).toEqual(['料理']);
+    expect(await db.deleteTag(cooking.id, { expectedBookmarkIds: [a.id, b.id] })).toEqual({ bookmarkCount: 2 });
+  });
+});

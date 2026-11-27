@@ -292,17 +292,19 @@ test('サイドパネル：入力中に同じページが先に登録されて�
   await panel.locator('#title').fill('自分で付けた題');
   await panel.locator('#tags .tag-text').fill('下書き');
   // 別の経路（ショートカットなど）で先に登録される。
-  await seedBookmarks(extPage, { bookmarks: [{ title: '先に登録', url }] });
+  await seedBookmarks(extPage, { bookmarks: [{ title: '先に登録', url, favorite: true, tags: ['既存'] }] });
   await panel.locator('#submit').click();
   await expect(panel.locator('#notice')).toContainText('先に登録されていました');
   await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
+  // 変えたタイトルと足したタグだけを重ね、先に付いていた星とタグは残す。
   await expect(panel.locator('#title')).toHaveValue('自分で付けた題');
-  await expect(panel.locator('#tags .tag-chip')).toHaveText(['下書き×']);
+  await expect(panel.locator('#tags .tag-chip')).toHaveText(['既存×', '下書き×']);
+  await expect(panel.locator('#favorite')).toHaveAttribute('aria-pressed', 'true');
   await panel.locator('#submit').click();
   await expect(panel.locator('#notice')).toHaveText('保存しました');
   const [bm] = await listBookmarks(extPage);
-  expect(bm.title).toBe('自分で付けた題');
-  expect((await tagsByTitle(extPage))['自分で付けた題']).toEqual(['下書き']);
+  expect(bm).toMatchObject({ title: '自分で付けた題', favorite: true });
+  expect((await tagsByTitle(extPage))['自分で付けた題']).toEqual(['下書き', '既存'].sort());
 });
 
 test('サイドパネル：タブの切り替え中に押した削除は、切り替え先のページを消さない', async ({ context, sw, extensionId, extPage, server }) => {
@@ -360,4 +362,26 @@ test('右クリックの「サイドパネルで開く」は、パネルを開�
   });
   expect(result).toBe('list');
   await listPromise;
+});
+
+test('タグの管理：削除の確認中に同じタグが別のブックマークに付いたら、件数を出し直して確かめ直す', async ({ context, extensionId, extPage }) => {
+  await seedBookmarks(extPage, sample());
+  const page = await openList(context, extensionId);
+  await page.locator('#manage-tags').click();
+  await manageRow(page, '夕飯').locator('[data-action="delete"]').click();
+  await expect(page.locator('#confirm-message')).toContainText('付いている 1 件');
+  await extPage.evaluate(async () => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const bm = (await db.listBookmarks()).find((b) => b.title === 'タグなし');
+    await db.updateBookmark(bm.id, { tags: { add: ['夕飯'], remove: [] } });
+    db.close();
+  });
+  await page.locator('#confirm-ok').click();
+  await expect(page.locator('#confirm-message')).toContainText('件数を確かめ直してください');
+  await expect(page.locator('#confirm-message')).toContainText('付いている 2 件');
+  expect((await tagsByTitle(extPage))['タグなし']).toEqual(['夕飯']);
+  await page.locator('#confirm-ok').click();
+  await expect(manageRow(page, '夕飯')).toHaveCount(0);
+  expect((await tagsByTitle(extPage))['タグなし']).toEqual([]);
 });

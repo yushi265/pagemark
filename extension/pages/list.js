@@ -899,8 +899,23 @@ function renderTagManager() {
   }
 }
 
+// 確認に出した件数と実際に変える対象を揃える。確認の間に別の画面で付け外しされていたら、件数を出し直して確かめ直す。
+async function confirmTagChange(tag, confirmAndRun) {
+  let lead = '';
+  for (;;) {
+    const ids = [...state.bookmarks.values()].filter((b) => b.tagIds.includes(tag.id)).map((b) => b.id);
+    try {
+      return Boolean(await confirmAndRun(ids, ids.length, lead));
+    } catch (e) {
+      if (e.name !== 'ConcurrentChangeError') throw e;
+      lead = '確認の後でこのタグの付いたブックマークが変わりました。件数を確かめ直してください。\n';
+      await reloadData();
+      if (!state.tags.some((t) => t.id === tag.id)) return false;
+    }
+  }
+}
+
 async function runTagAction(action, tag, row) {
-  const counts = tagCounts(state.bookmarks);
   if (action === 'rename') tagManager.editing = tag.id;
   else if (action === 'merge') tagManager.merging = tag.id;
   else if (action === 'cancel') {
@@ -915,18 +930,20 @@ async function runTagAction(action, tag, row) {
   } else if (action === 'merge-run') {
     const target = state.tags.find((t) => t.id === row.querySelector('.tag-merge-target').value);
     if (!target) return;
-    const n = counts.get(tag.id) ?? 0;
-    if (!(await confirmDialog('タグを統合', `「${tag.name}」（${n} 件）を「${target.name}」にまとめます。「${tag.name}」は消え、付いていたブックマークには「${target.name}」が付きます。`, '統合する'))) return;
-    await state.db.mergeTags(tag.id, target.id);
+    const done = await confirmTagChange(tag, (ids, n, lead) =>
+      confirmDialog('タグを統合', `${lead}「${tag.name}」（${n} 件）を「${target.name}」にまとめます。「${tag.name}」は消え、付いていたブックマークには「${target.name}」が付きます。`, '統合する')
+        .then((ok) => ok && state.db.mergeTags(tag.id, target.id, { expectedBookmarkIds: ids })));
+    if (!done) return;
     tagManager.merging = null;
     if (state.tagFilter.includes(tag.id)) state.tagFilter = [...new Set(state.tagFilter.map((id) => (id === tag.id ? target.id : id)))];
     setTagMessage(`「${tag.name}」を「${target.name}」に統合しました`);
     await afterMutation();
   } else if (action === 'delete') {
-    const n = counts.get(tag.id) ?? 0;
-    const detail = n > 0 ? `付いている ${n} 件のブックマークから外れます（ブックマーク自体は消えません）。` : 'どのブックマークにも付いていません。';
-    if (!(await confirmDialog('タグを削除', `タグ「${tag.name}」を削除します。${detail}`))) return;
-    await state.db.deleteTag(tag.id);
+    const done = await confirmTagChange(tag, (ids, n, lead) => {
+      const detail = n > 0 ? `付いている ${n} 件のブックマークから外れます（ブックマーク自体は消えません）。` : 'どのブックマークにも付いていません。';
+      return confirmDialog('タグを削除', `${lead}タグ「${tag.name}」を削除します。${detail}`).then((ok) => ok && state.db.deleteTag(tag.id, { expectedBookmarkIds: ids }));
+    });
+    if (!done) return;
     setTagMessage(`「${tag.name}」を削除しました`);
     await afterMutation();
   }

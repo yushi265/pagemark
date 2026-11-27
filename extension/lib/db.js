@@ -96,6 +96,16 @@ async function resolveTagIds(tx, names) {
   return ids;
 }
 
+// 確認ダイアログを出している間に別の画面で同じタグが付けられると、確認していないブックマークまで変えてしまうため、
+// 確認に出した対象（タグが付いていたブックマークの ID）を渡されたら、変更するトランザクションの中で同じかを照合する。
+function assertSameTagged(tagged, expectedBookmarkIds) {
+  if (!expectedBookmarkIds) return;
+  const now = tagged.map((b) => b.id).sort().join('\n');
+  if (now !== [...expectedBookmarkIds].sort().join('\n')) {
+    throw new ConcurrentChangeError('確認の後でこのタグの付いたブックマークが変わりました。件数を確かめ直してください');
+  }
+}
+
 function cleanName(name) {
   const trimmed = String(name ?? '').trim();
   if (trimmed === '') throw new ValidationError('フォルダ名を入力してください');
@@ -377,7 +387,7 @@ export class PagemarkDb {
   }
 
   // 付いているブックマークから外すのと同じトランザクションで消さないと、存在しないタグを指す項目が残る。
-  async deleteTag(id) {
+  async deleteTag(id, { expectedBookmarkIds = null } = {}) {
     const tx = this.idb.transaction(['tags', 'bookmarks'], 'readwrite');
     if (!(await tx.objectStore('tags').get(id))) {
       abort(tx);
@@ -385,6 +395,12 @@ export class PagemarkDb {
     }
     const bookmarks = tx.objectStore('bookmarks');
     const tagged = await bookmarks.index('tagIds').getAll(id);
+    try {
+      assertSameTagged(tagged, expectedBookmarkIds);
+    } catch (e) {
+      abort(tx);
+      throw e;
+    }
     const now = Date.now();
     for (const b of tagged) await bookmarks.put({ ...b, tagIds: b.tagIds.filter((t) => t !== id), updatedAt: now });
     await tx.objectStore('tags').delete(id);
@@ -392,7 +408,7 @@ export class PagemarkDb {
     return { bookmarkCount: tagged.length };
   }
 
-  async mergeTags(sourceId, targetId) {
+  async mergeTags(sourceId, targetId, { expectedBookmarkIds = null } = {}) {
     if (sourceId === targetId) throw new ValidationError('同じタグには統合できません');
     const tx = this.idb.transaction(['tags', 'bookmarks'], 'readwrite');
     const tags = tx.objectStore('tags');
@@ -403,6 +419,12 @@ export class PagemarkDb {
     }
     const bookmarks = tx.objectStore('bookmarks');
     const tagged = await bookmarks.index('tagIds').getAll(sourceId);
+    try {
+      assertSameTagged(tagged, expectedBookmarkIds);
+    } catch (e) {
+      abort(tx);
+      throw e;
+    }
     const now = Date.now();
     for (const b of tagged) {
       const tagIds = b.tagIds.includes(targetId) ? b.tagIds.filter((t) => t !== sourceId) : b.tagIds.map((t) => (t === sourceId ? targetId : t));

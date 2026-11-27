@@ -45,10 +45,10 @@ export function createPageEditor({ db, onChange = () => {} }) {
     el.dataset.count = String(visits.count);
   }
 
-  async function renderFolders(selectedId) {
+  function renderFolders(folders, selectedId) {
     const select = $('folder');
     select.replaceChildren(new Option('（フォルダなし）', ''));
-    for (const { folder, depth } of flattenTree(await db.listFolders())) {
+    for (const { folder, depth } of flattenTree(folders)) {
       select.append(new Option(`${'　'.repeat(depth)}${folder.name}`, folder.id));
     }
     select.value = selectedId ?? '';
@@ -63,15 +63,17 @@ export function createPageEditor({ db, onChange = () => {} }) {
     return { title: $('title').value, folderId: $('folder').value || null, favorite: state.favorite, tags: tagInput.names };
   }
 
+  // 読み込みを待つ間に別のタブへ切り替わると、古い描画が新しい対象のフォームを書き換えてロックを外すので、
+  // 必要なデータを読み終えて表示対象がまだ同じことを確かめてから、フォームを一度に書き換える。
   async function renderForm(mySeq) {
     const bm = state.bookmark;
-    const tags = await db.listTags();
-    if (mySeq !== seq) return;
+    const [tags, folders] = await Promise.all([db.listTags(), db.listFolders()]);
+    if (mySeq !== seq) return false;
     state.tagNames = new Map(tags.map((t) => [t.id, t.name]));
     tagInput.setAvailable(tags);
     $('form').hidden = false;
     $('title').value = bm ? bm.title : state.page.title;
-    await renderFolders(bm?.folderId ?? null);
+    renderFolders(folders, bm?.folderId ?? null);
     setFavorite(bm ? bm.favorite : false);
     state.shownTags = bm ? bm.tagIds.filter((id) => state.tagNames.has(id)).map((id) => ({ id, name: state.tagNames.get(id) })) : [];
     tagInput.names = state.shownTags.map((t) => t.name);
@@ -87,7 +89,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
     if (state.thumbUrl) URL.revokeObjectURL(state.thumbUrl);
     state.thumbUrl = null;
     const thumb = bm ? await db.getThumb(bm.id) : null;
-    if (mySeq !== seq) return;
+    if (mySeq !== seq) return false;
     $('thumb').hidden = !thumb?.blob;
     if (thumb?.blob) {
       state.thumbUrl = URL.createObjectURL(thumb.blob);
@@ -98,7 +100,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
     meta.replaceChildren();
     if (bm) {
       const link = await db.getLinkCheck(bm.id);
-      if (mySeq !== seq) return;
+      if (mySeq !== seq) return false;
       meta.append(`登録 ${formatDateTime(bm.createdAt)} `);
       const label = linkStatusLabel(link);
       const chip = document.createElement('span');
@@ -107,6 +109,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
       chip.title = label.title;
       meta.append(chip);
     }
+    return true;
   }
 
   // タブを素早く切り替えると前のタブの読み込みが後から終わることがあるため、最後に始めた表示だけを画面に出す。
@@ -163,11 +166,14 @@ export function createPageEditor({ db, onChange = () => {} }) {
     );
   }
 
-  function restoreDraft(fields) {
-    $('title').value = fields.title;
-    $('folder').value = fields.folderId ?? '';
-    setFavorite(fields.favorite);
-    tagInput.names = fields.tags;
+  // 先に登録された項目には、登録フォームで利用者が実際に変えた項目だけを重ねる。初期値のまま重ねると、
+  // 先に付いていた星やタグを外す保存になる。
+  function restoreDraft(fields, createInitial) {
+    if (fields.title !== createInitial.title) $('title').value = fields.title;
+    if (fields.folderId !== createInitial.folderId) $('folder').value = fields.folderId ?? '';
+    if (fields.favorite !== createInitial.favorite) setFavorite(fields.favorite);
+    const added = fields.tags.filter((n) => !createInitial.tags.includes(n));
+    if (added.length > 0) tagInput.names = [...tagInput.names, ...added];
   }
 
   async function submit(event) {
@@ -178,6 +184,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
     const mySeq = seq;
     const fields = currentFields();
     const shown = state.bookmark;
+    const createInitial = state.initial;
     try {
       if (shown) {
         // 開いている間に一覧で変えた項目を古い値で書き戻さないよう、ここで変えた項目だけを保存する。
@@ -193,8 +200,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
         // 保存中に別のタブへ切り替わっていたら、その結果を今のタブのフォームに持ち込まない。
         if (mySeq !== seq) return;
         state.bookmark = updated;
-        showNotice('保存しました');
-        await renderForm(mySeq);
+        if (await renderForm(mySeq)) showNotice('保存しました');
         return;
       }
       button.textContent = '登録中…';
@@ -211,12 +217,13 @@ export function createPageEditor({ db, onChange = () => {} }) {
       onChange();
       if (mySeq !== seq) return;
       state.bookmark = result.bookmark;
-      await renderForm(mySeq);
+      // 描画を待つ間に別のタブへ移っていたら、知らせも下書きも移った先のフォームには入れない。
+      if (!(await renderForm(mySeq))) return;
       if (result.status === 'created') {
         showNotice('登録しました');
       } else {
         // 入力している間にショートカットなどで先に登録されていた。入力を既存の内容で消さず、保存で反映できるようにする。
-        restoreDraft(fields);
+        restoreDraft(fields, createInitial);
         showNotice('このページは先に登録されていました。入力した内容は「保存」で反映します。');
       }
     } catch (e) {
