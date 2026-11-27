@@ -204,6 +204,27 @@ test.describe('訪問済みバッジ', () => {
     await page.goto(url);
     await page.waitForTimeout(300);
     await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('1');
+
+    await page.goto(`view-source:${url}?page=2`);
+    await page.goto(url);
+    await page.waitForTimeout(300);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
+  });
+
+  test('起動待ちで通知がまとめて届いても、ページの移り変わりを順に記録する', async ({ context, sw, server }) => {
+    const url = `${server.origin}/article/burst`;
+    const page = await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+    await sw.evaluate(() => {
+      setTimeout(() => {
+        const until = Date.now() + 2500;
+        while (Date.now() < until);
+      }, 0);
+    });
+    await page.goto(`${server.origin}/blank`);
+    await page.goto(`${url}?page=2`);
+    await page.waitForTimeout(3000);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('1');
   });
 
   test('リロードやクエリだけの変更は今開いている分の続きとして数えない', async ({ context, sw, server }) => {
