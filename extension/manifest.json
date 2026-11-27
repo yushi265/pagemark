@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "pagemark",
+  "description": "前に見たページかどうかを知らせ、サムネイル付きで手元に保存する自分用ブックマーク",
+  "version": "0.1.0",
+  "minimum_chrome_version": "127",
+  "icons": {
+    "16": "icons/saved-16.png",
+    "32": "icons/saved-32.png",
+    "48": "icons/saved-48.png",
+    "128": "icons/saved-128.png"
+  },
+  "action": {
+    "default_title": "pagemark",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/default-16.png",
+      "32": "icons/default-32.png",
+      "48": "icons/default-48.png",
+      "128": "icons/default-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "commands": {
+    "register-page": {
+      "suggested_key": { "default": "Alt+Shift+B" },
+      "description": "このページを pagemark に登録"
+    }
+  },
+  "permissions": ["history", "tabs", "scripting", "contextMenus", "storage", "unlimitedStorage", "favicon"],
+  "host_permissions": ["<all_urls>"]
+}

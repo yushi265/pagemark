@@ -1,0 +1,18 @@
+{
+  "name": "pagemark",
+  "version": "1.0.0",
+  "description": "Brave (Windows) 用の自分専用ブックマーク拡張",
+  "scripts": {
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "icons": "node tools/gen-icons.mjs"
+  },
+  "type": "module",
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "fake-indexeddb": "^6.2.8",
+    "idb": "^8.0.4",
+    "vitest": "^5.1.2"
+  },
+  "private": true
+}

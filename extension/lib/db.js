@@ -1,0 +1,333 @@
+import { openDB } from '../vendor/idb.js';
+import { normalizeUrl, hostnameOf } from './url.js';
+import { documentGrams } from './search-index.js';
+import { descendantIds, canMoveFolder } from './folder-tree.js';
+
+export const DB_NAME = 'pagemark';
+const DB_VERSION = 1;
+
+const BOOKMARK_STORES = ['bookmarks', 'thumbs', 'texts', 'grams', 'links'];
+const ALL_STORES = ['folders', ...BOOKMARK_STORES];
+
+export class DuplicateBookmarkError extends Error {
+  constructor(existing) {
+    super('このページはすでに登録されています');
+    this.name = 'DuplicateBookmarkError';
+    this.existing = existing;
+  }
+}
+
+export class NotFoundError extends Error {
+  constructor(what) {
+    super(`${what} が見つかりません`);
+    this.name = 'NotFoundError';
+  }
+}
+
+export class ValidationError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ValidationError';
+  }
+}
+
+function upgrade(db, oldVersion) {
+  if (oldVersion < 1) {
+    const folders = db.createObjectStore('folders', { keyPath: 'id' });
+    folders.createIndex('parentId', 'parentId');
+    const bookmarks = db.createObjectStore('bookmarks', { keyPath: 'id' });
+    bookmarks.createIndex('key', 'key', { unique: true });
+    bookmarks.createIndex('folderId', 'folderId');
+    bookmarks.createIndex('createdAt', 'createdAt');
+    db.createObjectStore('thumbs', { keyPath: 'id' });
+    db.createObjectStore('texts', { keyPath: 'id' });
+    const grams = db.createObjectStore('grams', { keyPath: 'id' });
+    grams.createIndex('gram', 'grams', { multiEntry: true });
+    db.createObjectStore('links', { keyPath: 'id' });
+  }
+}
+
+function abort(tx) {
+  tx.done.catch(() => {});
+  tx.abort();
+}
+
+function newId() {
+  return crypto.randomUUID();
+}
+
+function cleanName(name) {
+  const trimmed = String(name ?? '').trim();
+  if (trimmed === '') throw new ValidationError('フォルダ名を入力してください');
+  return trimmed;
+}
+
+export function buildBookmarkRecord(input, { now = Date.now(), thumbKind = null } = {}) {
+  const key = normalizeUrl(input.url);
+  if (!key) throw new ValidationError('http(s) のページだけ登録できます');
+  const title = String(input.title ?? '').trim() || input.url;
+  return {
+    id: input.id ?? newId(),
+    url: input.url,
+    key,
+    title,
+    siteName: String(input.siteName ?? '').trim() || hostnameOf(input.url),
+    folderId: input.folderId ?? null,
+    favorite: Boolean(input.favorite),
+    createdAt: input.createdAt ?? now,
+    updatedAt: input.updatedAt ?? now,
+    thumbKind,
+  };
+}
+
+async function putBookmarkRows(tx, record, { text = '', thumb = null, link = null }) {
+  await tx.objectStore('bookmarks').put(record);
+  await tx.objectStore('texts').put({ id: record.id, text });
+  await tx.objectStore('grams').put({ id: record.id, grams: documentGrams({ ...record, text }) });
+  if (thumb) await tx.objectStore('thumbs').put({ ...thumb, id: record.id });
+  if (link) await tx.objectStore('links').put({ ...link, id: record.id });
+}
+
+async function deleteBookmarkRows(tx, id) {
+  for (const store of BOOKMARK_STORES) await tx.objectStore(store).delete(id);
+}
+
+export class PagemarkDb {
+  constructor(idb) {
+    this.idb = idb;
+  }
+
+  static async open(name = DB_NAME) {
+    const idb = await openDB(name, DB_VERSION, { upgrade });
+    return new PagemarkDb(idb);
+  }
+
+  close() {
+    this.idb.close();
+  }
+
+  // ---- folders ----
+
+  listFolders() {
+    return this.idb.getAll('folders');
+  }
+
+  async createFolder({ name, parentId = null }) {
+    const tx = this.idb.transaction('folders', 'readwrite');
+    if (parentId !== null && !(await tx.store.get(parentId))) {
+      abort(tx);
+      throw new NotFoundError('親フォルダ');
+    }
+    const folder = { id: newId(), name: cleanName(name), parentId, createdAt: Date.now() };
+    await tx.store.put(folder);
+    await tx.done;
+    return folder;
+  }
+
+  async renameFolder(id, name) {
+    const tx = this.idb.transaction('folders', 'readwrite');
+    const folder = await tx.store.get(id);
+    if (!folder) {
+      abort(tx);
+      throw new NotFoundError('フォルダ');
+    }
+    folder.name = cleanName(name);
+    await tx.store.put(folder);
+    await tx.done;
+    return folder;
+  }
+
+  async moveFolder(id, parentId) {
+    const tx = this.idb.transaction('folders', 'readwrite');
+    const folders = await tx.store.getAll();
+    const folder = folders.find((f) => f.id === id);
+    if (!folder) {
+      abort(tx);
+      throw new NotFoundError('フォルダ');
+    }
+    if (!canMoveFolder(folders, id, parentId)) {
+      abort(tx);
+      throw new ValidationError('フォルダを自分自身や配下のフォルダには移動できません');
+    }
+    folder.parentId = parentId;
+    await tx.store.put(folder);
+    await tx.done;
+    return folder;
+  }
+
+  async folderStats(id) {
+    const tx = this.idb.transaction(['folders', 'bookmarks']);
+    const folders = await tx.objectStore('folders').getAll();
+    if (!folders.some((f) => f.id === id)) throw new NotFoundError('フォルダ');
+    const ids = descendantIds(folders, id);
+    let bookmarkCount = 0;
+    const byFolder = tx.objectStore('bookmarks').index('folderId');
+    for (const fid of ids) bookmarkCount += await byFolder.count(fid);
+    await tx.done;
+    return { folderCount: ids.length, subfolderCount: ids.length - 1, bookmarkCount };
+  }
+
+  async deleteFolder(id) {
+    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
+    const folders = await tx.objectStore('folders').getAll();
+    if (!folders.some((f) => f.id === id)) {
+      abort(tx);
+      throw new NotFoundError('フォルダ');
+    }
+    const ids = descendantIds(folders, id);
+    const byFolder = tx.objectStore('bookmarks').index('folderId');
+    const deletedBookmarkIds = [];
+    for (const fid of ids) {
+      for (const bid of await byFolder.getAllKeys(fid)) {
+        await deleteBookmarkRows(tx, bid);
+        deletedBookmarkIds.push(bid);
+      }
+      await tx.objectStore('folders').delete(fid);
+    }
+    await tx.done;
+    return { folderIds: ids, bookmarkIds: deletedBookmarkIds };
+  }
+
+  // ---- bookmarks ----
+
+  listBookmarks() {
+    return this.idb.getAll('bookmarks');
+  }
+
+  getBookmark(id) {
+    return this.idb.get('bookmarks', id);
+  }
+
+  async findBookmarkByUrl(url) {
+    const key = normalizeUrl(url);
+    if (!key) return null;
+    return (await this.idb.getFromIndex('bookmarks', 'key', key)) ?? null;
+  }
+
+  async addBookmark(input, { text = '', thumb = null } = {}) {
+    const record = buildBookmarkRecord(input, { thumbKind: thumb?.kind ?? null });
+    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
+    const existing = await tx.objectStore('bookmarks').index('key').get(record.key);
+    if (existing) {
+      abort(tx);
+      throw new DuplicateBookmarkError(existing);
+    }
+    if (record.folderId !== null && !(await tx.objectStore('folders').get(record.folderId))) {
+      abort(tx);
+      throw new NotFoundError('フォルダ');
+    }
+    await putBookmarkRows(tx, record, { text, thumb });
+    await tx.done;
+    return record;
+  }
+
+  async updateBookmark(id, patch) {
+    const tx = this.idb.transaction(['folders', 'bookmarks', 'texts', 'grams'], 'readwrite');
+    const bookmarks = tx.objectStore('bookmarks');
+    const record = await bookmarks.get(id);
+    if (!record) {
+      abort(tx);
+      throw new NotFoundError('ブックマーク');
+    }
+    const next = { ...record };
+    if ('title' in patch) next.title = String(patch.title ?? '').trim() || record.url;
+    if ('favorite' in patch) next.favorite = Boolean(patch.favorite);
+    if ('folderId' in patch) {
+      const folderId = patch.folderId ?? null;
+      if (folderId !== null && !(await tx.objectStore('folders').get(folderId))) {
+        abort(tx);
+        throw new NotFoundError('フォルダ');
+      }
+      next.folderId = folderId;
+    }
+    next.updatedAt = Date.now();
+    await bookmarks.put(next);
+    if (next.title !== record.title) {
+      const text = (await tx.objectStore('texts').get(id))?.text ?? '';
+      await tx.objectStore('grams').put({ id, grams: documentGrams({ ...next, text }) });
+    }
+    await tx.done;
+    return next;
+  }
+
+  async deleteBookmark(id) {
+    const tx = this.idb.transaction(BOOKMARK_STORES, 'readwrite');
+    await deleteBookmarkRows(tx, id);
+    await tx.done;
+  }
+
+  async getThumb(id) {
+    return (await this.idb.get('thumbs', id)) ?? null;
+  }
+
+  async getText(id) {
+    return (await this.idb.get('texts', id))?.text ?? '';
+  }
+
+  // ---- link checks ----
+
+  async putLinkCheck(id, result) {
+    const tx = this.idb.transaction(['bookmarks', 'links'], 'readwrite');
+    if (!(await tx.objectStore('bookmarks').get(id))) {
+      abort(tx);
+      return null;
+    }
+    const row = { ...result, id };
+    await tx.objectStore('links').put(row);
+    await tx.done;
+    return row;
+  }
+
+  async getLinkCheck(id) {
+    return (await this.idb.get('links', id)) ?? null;
+  }
+
+  listLinkChecks() {
+    return this.idb.getAll('links');
+  }
+
+  // ---- bulk ----
+
+  // 件数が多くてもチャンクに分けないのは、replace の途中で失敗したときに元のデータを失わないため。
+  async importRecords({ folders, entries }, mode) {
+    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
+    if (mode === 'replace') {
+      for (const store of ALL_STORES) await tx.objectStore(store).clear();
+    }
+    for (const folder of folders) await tx.objectStore('folders').put(folder);
+    const keyIndex = tx.objectStore('bookmarks').index('key');
+    let added = 0;
+    const skipped = [];
+    for (const entry of entries) {
+      if (await keyIndex.get(entry.record.key)) {
+        skipped.push(entry.record.url);
+        continue;
+      }
+      await putBookmarkRows(tx, entry.record, entry);
+      added += 1;
+    }
+    await tx.done;
+    return { added, skipped };
+  }
+
+  async *iterateBookmarkEntries() {
+    const ids = await this.idb.getAllKeys('bookmarks');
+    for (const id of ids) {
+      const tx = this.idb.transaction(['bookmarks', 'texts', 'thumbs', 'links']);
+      const [record, text, thumb, link] = await Promise.all([
+        tx.objectStore('bookmarks').get(id),
+        tx.objectStore('texts').get(id),
+        tx.objectStore('thumbs').get(id),
+        tx.objectStore('links').get(id),
+      ]);
+      await tx.done;
+      if (record) yield { record, text: text?.text ?? '', thumb: thumb ?? null, link: link ?? null };
+    }
+  }
+
+  async clearAll() {
+    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
+    for (const store of ALL_STORES) await tx.objectStore(store).clear();
+    await tx.done;
+  }
+}
