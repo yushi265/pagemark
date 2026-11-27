@@ -56,6 +56,9 @@ async function recordLoad(tabId, url, at, { committedAgain = false } = {}) {
   if (!prev || prev.key !== key || (committedAgain && prev.url === url)) {
     await chrome.storage.session.set({ [loadKey(tabId)]: { key, url, at } });
     await chrome.storage.session.remove(noticeKey(tabId));
+  } else if (prev.url !== url) {
+    // 閲覧開始時の URL と比べると、クエリだけ変えて元の URL へ戻ったときに同じ URL の再確定と取り違える。
+    await chrome.storage.session.set({ [loadKey(tabId)]: { ...prev, url } });
   }
 }
 
