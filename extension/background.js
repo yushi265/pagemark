@@ -307,12 +307,10 @@ async function onNavigated(details) {
 
 chrome.webNavigation.onCommitted.addListener(onNavigated);
 chrome.webNavigation.onHistoryStateUpdated.addListener(onNavigated);
-// エラーページは onCommitted を伴わない。ただし同じ通知は中止された読み込みでも届き、そのときは元のページが残っているので、
-// タブがエラーページに切り替わったときだけ読み込みとして扱う。
+// エラーページは onCommitted を伴わない。同じ通知は中止された読み込み（204・ダウンロード・停止）でも届き、そのときは元のページが
+// 残っている。タブの今の URL で見分けると、通知の処理が遅れて元のページへ戻った後ではエラーページを見落とすので、エラーの種類で見分ける。
 chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
-  if (details.frameId !== 0 || details.tabId < 0) return;
-  const tab = await chrome.tabs.get(details.tabId).catch(() => null);
-  if (tab?.url === details.url) await onNavigated(details);
+  if (details.error !== 'net::ERR_ABORTED') await onNavigated(details);
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
