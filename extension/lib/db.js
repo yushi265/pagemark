@@ -97,8 +97,8 @@ export class PagemarkDb {
     this.idb = idb;
   }
 
-  static async open(name = DB_NAME) {
-    const idb = await openDB(name, DB_VERSION, { upgrade });
+  static async open(name = DB_NAME, { onTerminated } = {}) {
+    const idb = await openDB(name, DB_VERSION, { upgrade, terminated: onTerminated });
     return new PagemarkDb(idb);
   }
 
@@ -290,24 +290,43 @@ export class PagemarkDb {
 
   // 件数が多くてもチャンクに分けないのは、replace の途中で失敗したときに元のデータを失わないため。
   async importRecords({ folders, entries }, mode) {
-    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
-    if (mode === 'replace') {
-      for (const store of ALL_STORES) await tx.objectStore(store).clear();
+    for (const f of folders) {
+      if (typeof f?.id !== 'string' || typeof f.name !== 'string') throw new ValidationError('フォルダのデータが壊れています');
     }
-    for (const folder of folders) await tx.objectStore('folders').put(folder);
-    const keyIndex = tx.objectStore('bookmarks').index('key');
-    let added = 0;
-    const skipped = [];
-    for (const entry of entries) {
-      if (await keyIndex.get(entry.record.key)) {
-        skipped.push(entry.record.url);
-        continue;
+    for (const e of entries) {
+      const r = e?.record;
+      if (typeof r?.id !== 'string' || typeof r.key !== 'string' || typeof r.url !== 'string') {
+        throw new ValidationError('ブックマークのデータが壊れています');
       }
-      await putBookmarkRows(tx, entry.record, entry);
-      added += 1;
     }
-    await tx.done;
-    return { added, skipped };
+    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
+    try {
+      if (mode === 'replace') {
+        for (const store of ALL_STORES) await tx.objectStore(store).clear();
+      }
+      for (const folder of folders) await tx.objectStore('folders').put(folder);
+      const keyIndex = tx.objectStore('bookmarks').index('key');
+      let added = 0;
+      const skipped = [];
+      for (const entry of entries) {
+        if (await keyIndex.get(entry.record.key)) {
+          skipped.push(entry.record.url);
+          continue;
+        }
+        await putBookmarkRows(tx, entry.record, entry);
+        added += 1;
+      }
+      await tx.done;
+      return { added, skipped };
+    } catch (e) {
+      // put が同期的に投げた例外ではトランザクションが自動で中止されず、先に済んだ clear が確定してしまう。
+      try {
+        abort(tx);
+      } catch {
+        // 中止済みのトランザクションへの abort が投げる例外で、元の失敗理由を隠さない。
+      }
+      throw e;
+    }
   }
 
   async *iterateBookmarkEntries() {

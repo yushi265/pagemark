@@ -170,6 +170,15 @@ test.describe('サムネイルの優先順位（動画ページ）', () => {
     });
   }
 
+  test('動画でないページの oEmbed（rich）と背景動画の poster は使わず og:image にする', async ({ context, sw, server, extPage }) => {
+    const url = `${server.origin}/wordpress`;
+    await openTarget(context, url);
+    const result = await runCommand(sw, await tabIdOf(sw, url));
+    const thumb = await thumbInfo(extPage, result.bookmarkId);
+    expect(thumb.kind).toBe('og-image');
+    expect(closeTo(thumb.center, COLORS.og)).toBe(true);
+  });
+
   test('クロスオリジン動画は canvas が汚染されるので画面キャプチャから切り抜く', async ({ context, sw, server, extPage }) => {
     const recorder = await context.newPage();
     await recorder.goto(`${server.origin}/video/recorder`);

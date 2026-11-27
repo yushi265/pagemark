@@ -78,3 +78,18 @@ describe('ブックマークの更新', () => {
     await expect(db.updateBookmark(bm.id, { folderId: 'nope' })).rejects.toThrow();
   });
 });
+
+describe('importRecords', () => {
+  it('壊れた入力は消去前に弾き、置き換えでも既存データを残す', async () => {
+    const keep = await add('https://keep.example/');
+    await expect(db.importRecords({ folders: [], entries: [{ record: { url: 'x' } }] }, 'replace')).rejects.toBeInstanceOf(ValidationError);
+    expect((await db.listBookmarks()).map((b) => b.id)).toEqual([keep.id]);
+  });
+
+  it('書き込み途中で失敗したら置き換えを中止して既存データを残す', async () => {
+    const keep = await add('https://keep.example/');
+    const bad = { record: { id: 'a', key: 'https://a.example/', url: 'https://a.example/', title: 'a', createdAt: () => {} } };
+    await expect(db.importRecords({ folders: [], entries: [bad] }, 'replace')).rejects.toThrow();
+    expect((await db.listBookmarks()).map((b) => b.id)).toEqual([keep.id]);
+  });
+});

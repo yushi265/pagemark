@@ -29,7 +29,8 @@ export function extractPageInfo(maxChars) {
     .filter(Boolean)
     .slice(0, 20);
 
-  const videos = [...document.querySelectorAll('video')];
+  // 自動再生・無音・ループで操作部品のない動画は背景演出なので、ページの内容を表す画像として扱わない。
+  const videos = [...document.querySelectorAll('video')].filter((v) => !(v.autoplay && v.muted && v.loop && !v.controls));
   const posters = videos.map((v) => abs(v.getAttribute('poster'))).filter(Boolean);
 
   const vw = window.innerWidth;
@@ -54,12 +55,13 @@ export function extractPageInfo(maxChars) {
       canvas.getContext('2d').drawImage(v, 0, 0, canvas.width, canvas.height);
       frames.push({ dataUrl: canvas.toDataURL('image/webp', 0.85), rect: visibleRect });
     } catch {
-      // クロスオリジンの動画で canvas が汚染された場合。見えている範囲があれば画面キャプチャから切り抜く。
+      // 汚染された canvas は読み出せないため、見えている範囲を画面キャプチャから切り抜く。
       if (visibleRect) frames.push({ dataUrl: null, rect: visibleRect });
     }
   }
 
-  const text = (document.body?.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, maxChars);
+  let text = (document.body?.innerText ?? '').replace(/\s+/g, ' ').trim().slice(0, maxChars);
+  if (/[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
 
   return {
     url: location.href,

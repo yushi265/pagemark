@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeUrl, historySearchText } from '../../extension/lib/url.js';
+import { normalizeUrl, historySearchText, isPrivateHost } from '../../extension/lib/url.js';
 
 describe('normalizeUrl', () => {
   it('クエリとハッシュを無視する', () => {
@@ -52,4 +52,12 @@ describe('historySearchText', () => {
   it('scheme・クエリ・末尾スラッシュを除いた host+path を返す', () => {
     expect(historySearchText('https://example.com/a/b/?q=1#x')).toBe('example.com/a/b');
   });
+});
+
+describe('isPrivateHost', () => {
+  it.each(['localhost', '127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.1.1', '[::1]', 'fd00::1', 'printer.local'])(
+    '%s はプライベート',
+    (h) => expect(isPrivateHost(h)).toBe(true),
+  );
+  it.each(['example.com', '8.8.8.8', '172.32.0.1', '2001:4860::8888'])('%s は公開', (h) => expect(isPrivateHost(h)).toBe(false));
 });

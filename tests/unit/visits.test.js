@@ -26,6 +26,11 @@ describe('aggregateVisits', () => {
     expect(result).toEqual({ count: 1, lastVisitTime: load - 27 });
   });
 
+  it('再読み込みの訪問は数えない', () => {
+    const result = aggregateVisits([v(1, 1000), { visitId: '2', visitTime: 2000, transition: 'reload' }], load);
+    expect(result).toEqual({ count: 1, lastVisitTime: 1000 });
+  });
+
   it('初めてのページは 0 回', () => {
     expect(aggregateVisits([v(1, load - 1)], load)).toEqual({ count: 0, lastVisitTime: null });
     expect(aggregateVisits([], load)).toEqual({ count: 0, lastVisitTime: null });

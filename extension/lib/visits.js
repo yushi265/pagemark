@@ -18,12 +18,14 @@ export function currentVisitCutoff(visitTimes, loadStartedAt) {
 export function aggregateVisits(visits, loadStartedAt) {
   const byId = new Map();
   for (const v of visits) {
+    // 再読み込みは同じ閲覧の続きで、数えると何度も見たように見えてしまう。
+    if (v?.transition === 'reload') continue;
     if (v && typeof v.visitTime === 'number') byId.set(v.visitId ?? `${v.visitTime}`, v.visitTime);
   }
   let times = [...byId.values()].sort((a, b) => a - b);
   const cutoff = currentVisitCutoff(times, loadStartedAt);
   if (cutoff === null) {
-    // 読み込み時刻が分からない（拡張の導入前から開いていたタブなど）ときは、最新の 1 回を今の分とみなす。
+    // 読み込み時刻が分からないタブ（拡張の導入前から開いていたもの）で全件数えると、今見ている分まで「前回」になる。
     times = times.slice(0, -1);
   } else {
     times = times.filter((t) => t < cutoff);

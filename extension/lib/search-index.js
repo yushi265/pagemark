@@ -43,19 +43,21 @@ export function gramsForTerm(term) {
 
 export function truncateUtf8(text, maxBytes) {
   const encoder = new TextEncoder();
-  if (encoder.encode(text).length <= maxBytes) return text;
-  let lo = 0;
-  let hi = text.length;
-  while (lo < hi) {
-    const mid = Math.ceil((lo + hi) / 2);
-    if (encoder.encode(text.slice(0, mid)).length <= maxBytes) lo = mid;
-    else hi = mid - 1;
+  let end = text.length;
+  if (encoder.encode(text).length > maxBytes) {
+    let lo = 0;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2);
+      if (encoder.encode(text.slice(0, mid)).length <= maxBytes) lo = mid;
+      else hi = mid - 1;
+    }
+    end = lo;
   }
-  let end = lo;
-  // サロゲートペアの片割れを残すと不正な文字列になるため、上位サロゲートで終わるなら 1 つ手前で切る。
+  // 呼び出し元で UTF-16 単位に切られていることもあるので、上限内でも末尾の片割れサロゲートは必ず落とす。
   const last = text.charCodeAt(end - 1);
   if (last >= 0xd800 && last <= 0xdbff) end -= 1;
-  return text.slice(0, end);
+  return end === text.length ? text : text.slice(0, end);
 }
 
 export const MAX_TEXT_BYTES = 100 * 1024;

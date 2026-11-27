@@ -14,8 +14,16 @@ const ICONS = {
 };
 
 let dbPromise = null;
+// 開くのに失敗した Promise やブラウザに閉じられた接続を使い回すと、Service Worker が再起動するまで何もできなくなる。
 function getDb() {
-  dbPromise ??= PagemarkDb.open();
+  dbPromise ??= PagemarkDb.open(undefined, {
+    onTerminated: () => {
+      dbPromise = null;
+    },
+  }).catch((e) => {
+    dbPromise = null;
+    throw e;
+  });
   return dbPromise;
 }
 
@@ -23,7 +31,7 @@ function getDb() {
 const loadKey = (tabId) => `load:${tabId}`;
 const noticeKey = (tabId) => `notice:${tabId}`;
 
-// リロードや同じページ内のクエリ変更は「今開いている分」の続きとして扱い、読み込み時刻を更新しない。
+// リロードやクエリだけの変更で読み込み時刻を更新すると、直前の閲覧が「前回の訪問」に数えられてしまう。
 async function recordLoad(tabId, url) {
   const at = Date.now();
   const key = normalizeUrl(url);
@@ -34,30 +42,39 @@ async function recordLoad(tabId, url) {
   const prev = (await chrome.storage.session.get(loadKey(tabId)))[loadKey(tabId)];
   if (!prev || prev.key !== key) {
     await chrome.storage.session.set({ [loadKey(tabId)]: { key, at } });
+    await chrome.storage.session.remove(noticeKey(tabId));
   }
 }
 
-export async function getPageState(tabId) {
+// 登録内容が変わるたびに全タブの履歴を引き直すと重いので、訪問回数はページが変わるまで使い回す。
+const visitsCache = new Map();
+
+export async function getPageState(tabId, { reuseVisits = false } = {}) {
   const tab = await chrome.tabs.get(tabId);
   const key = normalizeUrl(tab.url);
   if (!key) return { supported: false, tabId, url: tab.url ?? '', title: tab.title ?? '' };
-  const load = (await chrome.storage.session.get(loadKey(tabId)))[loadKey(tabId)];
   const db = await getDb();
-  const [visits, bookmark] = await Promise.all([
-    getPriorVisits(chrome.history, tab.url, load?.key === key ? load.at : undefined),
-    db.findBookmarkByUrl(tab.url),
-  ]);
+  const cached = visitsCache.get(tabId);
+  const visitsPromise =
+    reuseVisits && cached?.key === key
+      ? Promise.resolve(cached.visits)
+      : chrome.storage.session.get(loadKey(tabId)).then((stored) => {
+          const load = stored[loadKey(tabId)];
+          return getPriorVisits(chrome.history, tab.url, load?.key === key ? load.at : undefined);
+        });
+  const [visits, bookmark] = await Promise.all([visitsPromise, db.findBookmarkByUrl(tab.url)]);
+  visitsCache.set(tabId, { key, visits });
   return { supported: true, tabId, url: tab.url, title: tab.title ?? '', key, visits, bookmark };
 }
 
 const refreshSeq = new Map();
 
-async function refreshTab(tabId) {
+async function refreshTab(tabId, options) {
   const seq = (refreshSeq.get(tabId) ?? 0) + 1;
   refreshSeq.set(tabId, seq);
   let state;
   try {
-    state = await getPageState(tabId);
+    state = await getPageState(tabId, options);
   } catch {
     return;
   }
@@ -73,13 +90,13 @@ async function refreshTab(tabId) {
       chrome.action.setTitle({ tabId, title: badge.title }),
     ]);
   } catch {
-    // 更新中にタブが閉じられた場合。
+    // 更新中に閉じられたタブへの失敗を上へ投げても、利用者にできることはない。
   }
 }
 
-async function refreshAllTabs() {
+async function refreshAllTabs(options) {
   const tabs = await chrome.tabs.query({});
-  await Promise.all(tabs.map((t) => refreshTab(t.id)));
+  await Promise.all(tabs.map((t) => refreshTab(t.id, options)));
 }
 
 async function flashBadge(tabId, text, color) {
@@ -158,7 +175,7 @@ async function handleMessage(message) {
       return notice;
     }
     case 'dataChanged':
-      await refreshAllTabs();
+      await refreshAllTabs({ reuseVisits: true });
       return { ok: true };
     default:
       throw new Error(`unknown message: ${message?.type}`);
@@ -180,6 +197,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   refreshSeq.delete(tabId);
+  visitsCache.delete(tabId);
   chrome.storage.session.remove([loadKey(tabId), noticeKey(tabId)]);
 });
 
@@ -188,12 +206,12 @@ chrome.contextMenus.onClicked.addListener(onMenuClicked);
 
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
-  chrome.contextMenus.create({ id: MENU_REGISTER, title: 'このページを pagemark に登録', contexts: ['page'] });
+  chrome.contextMenus.create({ id: MENU_REGISTER, title: 'このページを pagemark に登録', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
   chrome.contextMenus.create({ id: MENU_OPEN_LIST, title: 'pagemark の一覧を開く', contexts: ['action'] });
   await refreshAllTabs();
 });
 
-chrome.runtime.onStartup.addListener(refreshAllTabs);
+chrome.runtime.onStartup.addListener(() => refreshAllTabs());
 
 // E2E テストからショートカットとコンテキストメニューの処理を呼ぶための入口。ブラウザ UI のキー操作やメニューは自動化できない。
 globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab };

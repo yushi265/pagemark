@@ -77,6 +77,16 @@ export async function startServers() {
         '<p>動画</p>',
       );
     }
+    if (p === '/wordpress') {
+      return page(
+        'ブログ記事',
+        `<link rel="alternate" type="application/json+oembed" href="/oembed-rich.json"><meta property="og:image" content="/img/og.png">`,
+        `<video autoplay muted loop playsinline poster="/img/poster.png" style="width:640px;height:360px"></video>${fill(COLORS.page, '記事')}`,
+      );
+    }
+    if (p === '/oembed-rich.json') {
+      return send(200, 'application/json', JSON.stringify({ type: 'rich', version: '1.0', thumbnail_url: '/img/oembed.png' }));
+    }
     if (p === '/video/og') {
       return page(
         'og:video 動画',
@@ -104,7 +114,8 @@ export async function startServers() {
       return page(
         'クロスオリジン動画',
         '',
-        `<video id="v" muted playsinline loop autoplay src="${cdnOrigin}/video.webm" style="display:block;width:640px;height:360px"></video>`,
+        `<video id="v" muted playsinline loop src="${cdnOrigin}/video.webm" style="display:block;width:640px;height:360px"></video>
+        <script>document.getElementById('v').play();</script>`,
       );
     }
     if (p === '/video/recorder') {

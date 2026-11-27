@@ -109,7 +109,9 @@ async function load() {
   renderVisit(page.visits);
   state.bookmark = page.bookmark;
 
-  const notice = await sendMessage({ type: 'takeNotice', tabId: state.tabId });
+  const raw = await sendMessage({ type: 'takeNotice', tabId: state.tabId });
+  // ショートカット直後に popup を開けなかった場合の知らせが、後で別のページを開いたときに出ないようにする。
+  const notice = raw && raw.bookmarkId === page.bookmark?.id && Date.now() - raw.at < 60_000 ? raw : null;
   if (notice?.status === 'created') showNotice('登録しました。必要ならフォルダやタイトルを直してください。');
   else if (notice?.status === 'exists' || page.bookmark) showNotice('登録済みのページです。内容を編集できます。');
   await renderForm();
@@ -144,11 +146,15 @@ async function submit(event) {
 async function remove() {
   if (!state.bookmark) return;
   if (!confirm(`「${state.bookmark.title}」を削除しますか？`)) return;
-  await db.deleteBookmark(state.bookmark.id);
-  state.bookmark = null;
-  await notifyDataChanged();
-  showNotice('削除しました');
-  await renderForm();
+  try {
+    await db.deleteBookmark(state.bookmark.id);
+    state.bookmark = null;
+    await notifyDataChanged();
+    showNotice('削除しました');
+    await renderForm();
+  } catch (e) {
+    showNotice(e.message, true);
+  }
 }
 
 $('form').addEventListener('submit', submit);
