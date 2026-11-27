@@ -13,6 +13,7 @@ import {
   BACKUP_RETRY_ALARM,
   BACKUP_RETRY_MINUTES,
   BACKUP_STATE_KEY,
+  readBackupState,
 } from './lib/backup.js';
 
 const MENU_REGISTER = 'pagemark-register';
@@ -216,9 +217,16 @@ async function backupDeps() {
 
 // アラームと「今すぐ」が重なると、同じ記録を読んだ 2 つの実行が互いの世代管理を上書きするため、順に流す。
 let backupChain = Promise.resolve();
-export function backupNow() {
+export function backupNow({ trigger = 'manual' } = {}) {
   const run = backupChain.then(async () => {
-    const result = await runBackup(await backupDeps());
+    const deps = await backupDeps();
+    // 手動の保存中に鳴った定期実行や再試行が順番待ちの後にそのまま走ると、ほぼ同じ世代で古い復元点を押し出す。
+    const state = await readBackupState(chrome.storage.local);
+    if (trigger === 'periodic' && nextBackupDelayMinutes(state, deps.settings) > 1) return { ok: true, skipped: true };
+    if (trigger === 'retry' && !(state.lastError && state.lastError.at > (state.lastSuccessAt ?? -1))) {
+      return { ok: true, skipped: true };
+    }
+    const result = await runBackup(deps);
     if (result.ok) {
       await chrome.alarms.clear(BACKUP_RETRY_ALARM);
       // 手動で取った直後に予定どおりの自動実行が来ると、ほぼ同じ世代が古い復元点を押し出してしまう。
@@ -234,8 +242,7 @@ export function backupNow() {
 }
 
 async function settlePendingBackup(downloadId) {
-  const state = (await chrome.storage.local.get(BACKUP_STATE_KEY))[BACKUP_STATE_KEY];
-  const pendings = state?.pendings ?? [];
+  const { pendings } = await readBackupState(chrome.storage.local);
   const ids = downloadId === undefined ? pendings.map((p) => p.downloadId) : pendings.some((p) => p.downloadId === downloadId) ? [downloadId] : [];
   for (const id of ids) {
     const result = await finalizeBackup(await backupDeps(), id);
@@ -326,7 +333,8 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === BACKUP_ALARM || alarm.name === BACKUP_RETRY_ALARM) backupNow();
+  if (alarm.name === BACKUP_ALARM) backupNow({ trigger: 'periodic' });
+  if (alarm.name === BACKUP_RETRY_ALARM) backupNow({ trigger: 'retry' });
 });
 
 chrome.downloads.onChanged.addListener((delta) => {

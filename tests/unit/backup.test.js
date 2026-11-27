@@ -225,6 +225,16 @@ describe('runBackup', () => {
     expect(state.lastError).toEqual({ at: 5, message: 'export failed' });
   });
 
+  it('古い保留が後から中断しても、新しい失敗の理由を上書きしない', async () => {
+    const downloads = fakeDownloads({ manual: true });
+    const storage = fakeStorage({
+      [BACKUP_STATE_KEY]: { records: [], pendings: [{ downloadId: 100, at: 1, count: 1, startTime: 's100' }], lastError: { at: 5, message: '新しい失敗' } },
+    });
+    downloads.items.set(100, { id: 100, state: 'interrupted', error: 'NETWORK_FAILED', byExtensionId: 'EXT', startTime: 's100' });
+    await finalizeBackup({ downloads, storage, settings, extensionId: 'EXT' }, 100);
+    expect(storage.data[BACKUP_STATE_KEY].lastError).toEqual({ at: 5, message: '新しい失敗' });
+  });
+
   it('新しい成功より古い保留が中断しても、再試行の対象にしない', async () => {
     const downloads = fakeDownloads({ manual: true });
     const storage = fakeStorage({ [BACKUP_STATE_KEY]: { records: [], pendings: [{ downloadId: 100, at: 1, count: 1, startTime: 's100' }], lastSuccessAt: 9 } });

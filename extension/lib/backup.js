@@ -4,6 +4,7 @@ export const BACKUP_ALARM = 'pagemark-backup';
 export const BACKUP_RETRY_ALARM = 'pagemark-backup-retry';
 export const BACKUP_RETRY_MINUTES = 15;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+const EXISTS_RECHECK_MS = 500;
 
 export function emptyBackupState() {
   return { records: [], pendings: [], lastSuccessAt: null, lastAttemptAt: null, lastError: null, lastFile: null };
@@ -39,6 +40,10 @@ export function isSameBackup(item, rec, extensionId) {
 export async function pruneBackups(downloads, records, keep, extensionId) {
   const live = [];
   const forgotten = [];
+  // search が返す exists は前回の確認結果で、問い合わせを機にディスクを見直す。直後の値だけで数えると、
+  // 移動・削除された直後の世代を残した扱いにして古い復元点を消しうるので、一度問い合わせてから読み直す。
+  for (const rec of records) await downloads.search({ id: rec.downloadId });
+  await new Promise((r) => setTimeout(r, EXISTS_RECHECK_MS));
   for (const rec of records) {
     const [item] = await downloads.search({ id: rec.downloadId });
     if (isSameBackup(item, rec, extensionId) && item.exists !== false) live.push(rec);
@@ -97,6 +102,10 @@ async function blobToDataUrl(blob) {
   return `data:application/json;base64,${btoa(binary)}`;
 }
 
+export async function readBackupState(storage) {
+  return loadState(storage);
+}
+
 async function loadState(storage) {
   const raw = (await storage.get(BACKUP_STATE_KEY))[BACKUP_STATE_KEY] ?? {};
   const state = { ...emptyBackupState(), ...raw };
@@ -124,7 +133,7 @@ function withState(storage, fn) {
 
 // 失敗を記録したとき、それより新しい成功があれば利用者に見せる必要も再試行する必要もない。
 function failure(state, at, message) {
-  state.lastError = { at, message };
+  if (!state.lastError || at >= state.lastError.at) state.lastError = { at, message };
   return { ok: false, error: message, current: at >= (state.lastSuccessAt ?? 0) };
 }
 
