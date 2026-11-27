@@ -3,6 +3,7 @@
   "name": "pagemark",
   "description": "前に見たページかどうかを知らせ、サムネイル付きで手元に保存する自分用ブックマーク",
   "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4KfTOgrhS5+YZ9DMmGAZUibJkbnYQRzyg5q8tAaM21u/z6RXmEzOJRCqc5IetnXoZFWDlfJaOmTVcK1RofCjvrPATiL1f8ch53HvZ3RWPKfGRWIoFXjJy3Lrtp7ac5FGajDSPrGDHUks1JApHeH16s5tZdNX+B6psFIEf5aD1/fXVl+IoPpg85cBgb3BrKpCZmyZrjwVtY07B6hxa3U+BUh2viazlQgCYxOZaFTuWJqtFu4c2OJh/cbkG9pd3NTIbKqKE0NXgwUbHiyf+26JHH8zXBT33CEzD8OK84uDuLDFSruQ8dfZZ2jNFhyo4IFeN3LwoxMwrdbewmx+FF0P4wIDAQAB",
   "minimum_chrome_version": "127",
   "icons": {
     "16": "icons/saved-16.png",
@@ -26,10 +27,24 @@
   },
   "commands": {
     "register-page": {
-      "suggested_key": { "default": "Alt+Shift+B" },
+      "suggested_key": {
+        "default": "Alt+Shift+B"
+      },
       "description": "このページを pagemark に登録"
     }
   },
-  "permissions": ["history", "tabs", "scripting", "contextMenus", "storage", "unlimitedStorage", "favicon"],
-  "host_permissions": ["<all_urls>"]
+  "permissions": [
+    "history",
+    "tabs",
+    "scripting",
+    "contextMenus",
+    "storage",
+    "unlimitedStorage",
+    "favicon",
+    "downloads",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ]
 }

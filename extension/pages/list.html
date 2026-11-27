@@ -15,6 +15,9 @@
     <button type="button" id="fav-filter" class="fav-filter" aria-pressed="false">★ お気に入りだけ</button>
     <span id="status" class="status" aria-live="polite"></span>
     <span class="spacer"></span>
+    <span id="backup-status" class="backup-status" aria-live="polite"></span>
+    <button type="button" id="backup-now">今すぐバックアップ</button>
+    <button type="button" id="settings-open">設定</button>
     <button type="button" id="export">書き出し</button>
     <button type="button" id="import">読み込み</button>
     <input type="file" id="import-file" accept="application/json,.json" hidden>
@@ -74,6 +77,28 @@
         <span class="spacer"></span>
         <button type="submit" value="cancel">キャンセル</button>
         <button type="submit" value="ok" id="confirm-ok" class="primary danger-fill">削除する</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog" class="dialog">
+    <form method="dialog" id="settings-form">
+      <h2>設定</h2>
+      <label>自動バックアップの頻度
+        <select id="setting-interval">
+          <option value="6">6 時間ごと</option>
+          <option value="12">12 時間ごと</option>
+          <option value="24">1 日ごと</option>
+          <option value="72">3 日ごと</option>
+          <option value="168">1 週間ごと</option>
+        </select>
+      </label>
+      <label>残す世代数<input id="setting-keep" type="number" min="1" max="100" step="1" required></label>
+      <p class="muted">ダウンロードフォルダの pagemark-backup に保存します。古いものは、この拡張が保存したファイルだけを消します。</p>
+      <div class="row actions">
+        <span class="spacer"></span>
+        <button type="button" id="settings-cancel">キャンセル</button>
+        <button type="submit" class="primary" value="save">保存</button>
       </div>
     </form>
   </dialog>

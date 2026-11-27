@@ -1,4 +1,8 @@
 import { exportData, parseExport, importData } from '../lib/transfer.js';
+import { loadSettings, saveSettings } from '../lib/settings.js';
+import { BACKUP_STATE_KEY } from '../lib/backup.js';
+import { formatDateTime } from '../lib/badge.js';
+import { sendMessage } from '../lib/messaging.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,7 +31,7 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     $('export').disabled = true;
     setStatus('書き出し中…');
     try {
-      const { blob, count } = await exportData(db);
+      const { blob, count } = await exportData(db, { settings: await loadSettings() });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -42,6 +46,57 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     } finally {
       $('export').disabled = false;
     }
+  });
+
+  async function renderBackupStatus() {
+    const state = (await chrome.storage.local.get(BACKUP_STATE_KEY))[BACKUP_STATE_KEY];
+    const el = $('backup-status');
+    const failedAfterSuccess = state?.lastError && (!state.lastSuccessAt || state.lastError.at > state.lastSuccessAt);
+    el.classList.toggle('failed', Boolean(failedAfterSuccess));
+    el.title = '';
+    if (failedAfterSuccess) {
+      el.textContent = `バックアップ失敗 ${formatDateTime(state.lastError.at)}: ${state.lastError.message}`;
+    } else if (state?.lastSuccessAt) {
+      el.textContent = `前回バックアップ ${formatDateTime(state.lastSuccessAt)}`;
+      el.title = state.lastFile ?? '';
+    } else {
+      el.textContent = 'バックアップはまだありません';
+    }
+  }
+  renderBackupStatus();
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes[BACKUP_STATE_KEY]) renderBackupStatus();
+  });
+
+  $('backup-now').addEventListener('click', async () => {
+    $('backup-now').disabled = true;
+    setStatus('バックアップ中…');
+    try {
+      const result = await sendMessage({ type: 'backupNow' });
+      setStatus(result.ok ? `バックアップしました（${result.count.toLocaleString()} 件）` : `バックアップできませんでした: ${result.error}`);
+    } catch (e) {
+      setStatus(`バックアップできませんでした: ${e.message}`);
+    } finally {
+      $('backup-now').disabled = false;
+      renderBackupStatus();
+    }
+  });
+
+  $('settings-open').addEventListener('click', async () => {
+    const settings = await loadSettings();
+    $('setting-interval').value = String(settings.backupIntervalHours);
+    $('setting-keep').value = String(settings.backupKeep);
+    $('settings-dialog').returnValue = '';
+    $('settings-dialog').showModal();
+  });
+  $('settings-cancel').addEventListener('click', () => $('settings-dialog').close('cancel'));
+  $('settings-dialog').addEventListener('close', async () => {
+    if ($('settings-dialog').returnValue !== 'save') return;
+    const saved = await saveSettings({
+      backupIntervalHours: Number($('setting-interval').value),
+      backupKeep: Number($('setting-keep').value),
+    });
+    setStatus(`設定を保存しました（${saved.backupIntervalHours} 時間ごと、${saved.backupKeep} 世代）`);
   });
 
   $('import').addEventListener('click', () => $('import-file').click());
@@ -69,6 +124,8 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       }
       setStatus('読み込み中…');
       const result = await importData(db, parsed, mode);
+      // 追加は手元の設定を活かし、置き換えのときだけファイルの設定に戻す。
+      if (mode === 'replace' && parsed.settings) await saveSettings(parsed.settings);
       await afterMutation();
       const notes = [];
       if (result.skipped.length) notes.push(`登録済みの ${result.skipped.length} 件は飛ばしました`);

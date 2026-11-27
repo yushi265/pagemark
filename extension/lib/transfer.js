@@ -1,5 +1,6 @@
 import { buildBookmarkRecord, ValidationError } from './db.js';
 import { truncateUtf8, MAX_TEXT_BYTES } from './search-index.js';
+import { sanitizeSettings } from './settings.js';
 
 export const EXPORT_FORMAT = 'pagemark';
 export const EXPORT_VERSION = 1;
@@ -20,10 +21,11 @@ function base64ToBlob(data, type) {
 }
 
 // 数千件・サムネイル込みを 1 つの文字列や文字列の配列で持つとメモリを圧迫するため、件ごとに Blob にして連ねる（大きな Blob はブラウザがディスクへ逃がせる）。
-export async function exportData(db, { now = Date.now() } = {}) {
+export async function exportData(db, { now = Date.now(), settings = null } = {}) {
   const { folders, bookmarks } = await db.snapshotIndex();
   const parts = [
     `{"format":${JSON.stringify(EXPORT_FORMAT)},"version":${EXPORT_VERSION},"exportedAt":${JSON.stringify(new Date(now).toISOString())},`,
+    `"settings":${JSON.stringify(settings ? sanitizeSettings(settings) : null)},`,
     `"folders":${JSON.stringify(folders)},"bookmarks":[`,
   ];
   let count = 0;
@@ -142,7 +144,7 @@ export function parseExport(json) {
       : null;
     entries.push({ record, text: truncateUtf8(str(b.text), MAX_TEXT_BYTES), thumb, link });
   }
-  return { folders, entries, invalid };
+  return { folders, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null };
 }
 
 export async function importData(db, parsed, mode) {

@@ -29,8 +29,8 @@ async function seed(db) {
   return { parent, child, a, b, bytes };
 }
 
-async function roundTrip() {
-  const { blob } = await exportData(src);
+async function roundTrip(settings = null) {
+  const { blob } = await exportData(src, { settings });
   return parseExport(await blob.text());
 }
 
@@ -55,6 +55,32 @@ describe('JSON 書き出し・読み込み', () => {
     expect(thumb.blob.type).toBe('image/webp');
     expect(await dst.getLinkCheck(s.a.id)).toMatchObject({ state: 'redirect', location: 'https://c.example/', checkedAt: 123 });
     expect(await searchBookmarks(dst, '浅間神社')).toEqual([s.a.id]);
+  });
+
+  it('保存状態のすべて（ブックマーク全項目・フォルダ・本文・サムネイル・リンク確認・設定）が往復で一致する', async () => {
+    await seed(src);
+    await src.addBookmark({ url: 'https://plain.example/', title: '画像なし' });
+    const settings = { backupIntervalHours: 72, backupKeep: 3 };
+    const parsed = await roundTrip(settings);
+    expect(parsed.settings).toEqual(settings);
+    await importData(dst, parsed, 'replace');
+
+    const dump = async (db) => {
+      const out = { folders: (await db.listFolders()).sort((a, b) => a.id.localeCompare(b.id)), bookmarks: [] };
+      for (const b of (await db.listBookmarks()).sort((a, b) => a.id.localeCompare(b.id))) {
+        const thumb = await db.getThumb(b.id);
+        const link = await db.getLinkCheck(b.id);
+        out.bookmarks.push({
+          record: b,
+          text: await db.getText(b.id),
+          thumb: thumb && { kind: thumb.kind, width: thumb.width, height: thumb.height, type: thumb.blob.type, bytes: [...new Uint8Array(await thumb.blob.arrayBuffer())] },
+          link,
+          grams: (await db.idb.get('grams', b.id)).grams.sort(),
+        });
+      }
+      return out;
+    };
+    expect(await dump(dst)).toEqual(await dump(src));
   });
 
   it('追加では既存を残し、同じページは飛ばす', async () => {

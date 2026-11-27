@@ -86,3 +86,6 @@ body { display: flex; flex-direction: column; overflow: hidden; }
   .layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .sidebar { max-height: 30vh; border-right: none; border-bottom: 1px solid var(--border); }
 }
+
+.backup-status { font-size: 12px; color: var(--fg-sub); }
+.backup-status.failed { color: var(--danger); }

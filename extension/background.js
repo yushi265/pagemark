@@ -3,6 +3,9 @@ import { normalizeUrl } from './lib/url.js';
 import { getPriorVisits } from './lib/visits.js';
 import { registerTab, PageChangedError } from './lib/register.js';
 import { badgeFor } from './lib/badge.js';
+import { exportData } from './lib/transfer.js';
+import { loadSettings, SETTINGS_KEY } from './lib/settings.js';
+import { runBackup, nextBackupDelayMinutes, BACKUP_ALARM, BACKUP_STATE_KEY } from './lib/backup.js';
 
 const MENU_REGISTER = 'pagemark-register';
 const MENU_OPEN_LIST = 'pagemark-open-list';
@@ -180,6 +183,31 @@ function onMenuClicked(info, tab) {
   return undefined;
 }
 
+async function scheduleBackup() {
+  const settings = await loadSettings();
+  const state = (await chrome.storage.local.get(BACKUP_STATE_KEY))[BACKUP_STATE_KEY];
+  await chrome.alarms.create(BACKUP_ALARM, {
+    delayInMinutes: nextBackupDelayMinutes(state, settings),
+    periodInMinutes: settings.backupIntervalHours * 60,
+  });
+}
+
+// アラームと「今すぐ」が重なると、同じ記録を読んだ 2 つの実行が互いの世代管理を上書きするため、順に流す。
+let backupChain = Promise.resolve();
+export function backupNow() {
+  const run = backupChain.then(async () => {
+    const settings = await loadSettings();
+    return runBackup({
+      createExport: async () => exportData(await getDb(), { settings }),
+      downloads: chrome.downloads,
+      storage: chrome.storage.local,
+      settings,
+    });
+  });
+  backupChain = run.catch(() => {});
+  return run;
+}
+
 async function handleMessage(message) {
   switch (message?.type) {
     case 'getPageState':
@@ -202,6 +230,8 @@ async function handleMessage(message) {
       await chrome.storage.session.remove(key);
       return notice;
     }
+    case 'backupNow':
+      return backupNow();
     case 'dataChanged':
       await refreshAllTabs({ reuseVisits: true });
       return { ok: true };
@@ -247,10 +277,22 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: MENU_REGISTER, title: 'このページを pagemark に登録', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
   chrome.contextMenus.create({ id: MENU_OPEN_LIST, title: 'pagemark の一覧を開く', contexts: ['action'] });
+  await scheduleBackup();
   await refreshAllTabs();
 });
 
-chrome.runtime.onStartup.addListener(() => refreshAllTabs());
+chrome.runtime.onStartup.addListener(() => {
+  refreshAllTabs();
+  scheduleBackup();
+});
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === BACKUP_ALARM) backupNow();
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[SETTINGS_KEY]) scheduleBackup();
+});
 
 // ブラウザ UI のショートカットや右クリックメニューは自動操作できないため、E2E テストからは同じハンドラを直接呼ぶ。
-globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab };
+globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab, backupNow, scheduleBackup };
