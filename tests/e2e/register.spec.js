@@ -1,0 +1,217 @@
+import { join } from 'node:path';
+import { test, expect, tabIdOf, listBookmarks, thumbInfo, closeTo, SCREENSHOT_DIR } from './support/fixtures.js';
+import { COLORS } from './support/server.js';
+
+async function openTarget(context, url) {
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.bringToFront();
+  return page;
+}
+
+async function runCommand(sw, tabId) {
+  return sw.evaluate(async (id) => globalThis.pagemark.onCommand('register-page', await chrome.tabs.get(id)), tabId);
+}
+
+async function runContextMenu(sw, tabId) {
+  return sw.evaluate(
+    async (id) => globalThis.pagemark.onMenuClicked({ menuItemId: 'pagemark-register' }, await chrome.tabs.get(id)),
+    tabId,
+  );
+}
+
+async function openPopupFor(context, sw, extensionId, tabId) {
+  const pagePromise = context.waitForEvent('page', (p) => p.url().includes('/popup/popup.html'));
+  await sw.evaluate(
+    ({ url }) => chrome.windows.create({ url, type: 'popup', width: 380, height: 640 }),
+    { url: `chrome-extension://${extensionId}/popup/popup.html?tabId=${tabId}` },
+  );
+  const popup = await pagePromise;
+  await popup.setViewportSize({ width: 360, height: 640 });
+  await popup.waitForLoadState();
+  return popup;
+}
+
+test.describe('登録の 3 経路', () => {
+  test('popup から登録し、再度開くと既存の編集になる', async ({ context, sw, extensionId, server, extPage }) => {
+    const url = `${server.origin}/og?utm=1`;
+    const target = await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+
+    const popup = await openPopupFor(context, sw, extensionId, tabId);
+    await expect(popup.locator('#form')).toHaveAttribute('data-mode', 'create');
+    await expect(popup.locator('#title')).toHaveValue('og ページ');
+    await popup.locator('#title').fill('og ページ（popup で登録）');
+    await popup.locator('#favorite').click();
+    await popup.locator('#submit').click();
+    await expect(popup.locator('#notice')).toHaveText('登録しました');
+    await expect(popup.locator('#form')).toHaveAttribute('data-mode', 'edit');
+    await expect(popup.locator('#thumb')).toBeVisible();
+    await popup.locator('main').screenshot({ path: join(SCREENSHOT_DIR, 'popup-registered.png') });
+
+    const [bm] = await listBookmarks(extPage);
+    expect(bm).toMatchObject({ title: 'og ページ（popup で登録）', favorite: true, siteName: 'テストサイト', url });
+    const thumb = await thumbInfo(extPage, bm.id);
+    expect(thumb.kind).toBe('og-image');
+    expect(thumb.type).toBe('image/webp');
+    expect(thumb.width).toBe(480);
+    expect(closeTo(thumb.center, COLORS.og)).toBe(true);
+
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId)).toContain('登録済み');
+    await popup.close();
+
+    // 同じページ（クエリ違い）を開き直して popup を出すと、新規ではなく編集になる。
+    await target.goto(`${server.origin}/og#again`);
+    const tabId2 = await tabIdOf(sw, `${server.origin}/og#again`);
+    const popup2 = await openPopupFor(context, sw, extensionId, tabId2);
+    await expect(popup2.locator('#form')).toHaveAttribute('data-mode', 'edit');
+    await expect(popup2.locator('#title')).toHaveValue('og ページ（popup で登録）');
+    await expect(popup2.locator('#notice')).toContainText('登録済み');
+    expect(await listBookmarks(extPage)).toHaveLength(1);
+  });
+
+  test('ショートカット（commands のハンドラを直接呼ぶ）で登録し、重複は既存を開く', async ({ context, sw, server, extPage }) => {
+    const url = `${server.origin}/article/shortcut`;
+    await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+
+    const first = await runCommand(sw, tabId);
+    expect(first.status).toBe('created');
+    const list = await listBookmarks(extPage);
+    expect(list).toHaveLength(1);
+    expect(list[0].title).toBe('記事 shortcut');
+    const thumb = await thumbInfo(extPage, list[0].id);
+    expect(thumb.kind).toBe('screenshot');
+    expect(closeTo(thumb.center, COLORS.page)).toBe(true);
+
+    const second = await runCommand(sw, tabId);
+    expect(second.status).toBe('exists');
+    expect(second.bookmarkId).toBe(first.bookmarkId);
+    expect(['popup', 'list']).toContain(second.opened);
+    expect(await listBookmarks(extPage)).toHaveLength(1);
+  });
+
+  test('コンテキストメニュー（onClicked のハンドラを直接呼ぶ）で登録し、本文も保存する', async ({ context, sw, server, extPage }) => {
+    const url = `${server.origin}/article/menu`;
+    await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+    const result = await runContextMenu(sw, tabId);
+    expect(result.status).toBe('created');
+    const text = await extPage.evaluate(async (id) => {
+      const { PagemarkDb } = await import('/lib/db.js');
+      const db = await PagemarkDb.open();
+      return db.getText(id);
+    }, result.bookmarkId);
+    expect(text).toContain('東京タワーと富士山');
+  });
+
+  test('対象外のページ（拡張ページ）はショートカットでも登録しない', async ({ sw, extPage }) => {
+    const tabId = await tabIdOf(sw, extPage.url());
+    expect((await runCommand(sw, tabId)).status).toBe('unsupported');
+    expect(await listBookmarks(extPage)).toHaveLength(0);
+  });
+});
+
+test.describe('訪問済みバッジ', () => {
+  test('今開いた分は数えず、前回までの訪問回数と日時を出す', async ({ context, sw, server, extensionId }) => {
+    const url = `${server.origin}/article/visited`;
+    const page = await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+    const badge = () => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId)).toContain('初めて見るページ');
+    expect(await badge()).toBe('');
+
+    await page.goto(`${server.origin}/blank`);
+    await page.goto(`${url}?from=elsewhere`);
+    await expect.poll(badge).toBe('1');
+
+    await page.goto(`${server.origin}/blank`);
+    await page.goto(`${url}/`);
+    await expect.poll(badge).toBe('2');
+
+    const popup = await openPopupFor(context, sw, extensionId, tabId);
+    await expect(popup.locator('#visit')).toHaveAttribute('data-count', '2');
+    await expect(popup.locator('#visit')).toContainText('前に 2 回見ています（前回 ');
+    await popup.locator('main').screenshot({ path: join(SCREENSHOT_DIR, 'popup-visited.png') });
+  });
+
+  test('リロードやクエリだけの変更は今開いている分の続きとして数えない', async ({ context, sw, server }) => {
+    const url = `${server.origin}/article/reload`;
+    const page = await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+    await page.reload();
+    await page.goto(`${url}?page=2`);
+    await page.reload();
+    await page.waitForTimeout(300);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId)).toContain('初めて見るページ');
+    expect(await sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('');
+  });
+});
+
+test.describe('サムネイルの優先順位（動画ページ）', () => {
+  const cases = [
+    ['/video/poster', 'video-poster', COLORS.poster],
+    ['/video/oembed', 'oembed', COLORS.oembed],
+    ['/video/og', 'og-video-image', COLORS.ogVideo],
+    ['/video/frame', 'video-frame', COLORS.frame],
+  ];
+  for (const [path, kind, color] of cases) {
+    test(`${path} → ${kind}`, async ({ context, sw, server, extPage }) => {
+      const url = `${server.origin}${path}`;
+      const page = await openTarget(context, url);
+      if (path === '/video/frame') await page.waitForFunction(() => document.getElementById('v').currentTime > 0.2);
+      const tabId = await tabIdOf(sw, url);
+      const result = await runCommand(sw, tabId);
+      expect(result.status).toBe('created');
+      const thumb = await thumbInfo(extPage, result.bookmarkId);
+      expect(thumb.kind).toBe(kind);
+      expect(closeTo(thumb.center, color)).toBe(true);
+    });
+  }
+
+  test('クロスオリジン動画は canvas が汚染されるので画面キャプチャから切り抜く', async ({ context, sw, server, extPage }) => {
+    const recorder = await context.newPage();
+    await recorder.goto(`${server.origin}/video/recorder`);
+    await recorder.evaluate(() => window.recordVideo());
+    await recorder.close();
+
+    const url = `${server.origin}/video/tainted`;
+    const page = await openTarget(context, url);
+    await page.waitForFunction(() => {
+      const v = document.getElementById('v');
+      return v.readyState >= 2 && v.currentTime > 0.2;
+    });
+    const tainted = await page.evaluate(() => {
+      const c = document.createElement('canvas');
+      c.getContext('2d').drawImage(document.getElementById('v'), 0, 0);
+      try {
+        c.toDataURL();
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    expect(tainted).toBe(true);
+    const tabId = await tabIdOf(sw, url);
+    const result = await runCommand(sw, tabId);
+    const thumb = await thumbInfo(extPage, result.bookmarkId);
+    expect(thumb.kind).toBe('video-frame');
+    expect(closeTo(thumb.center, COLORS.tainted, 40)).toBe(true);
+    expect(thumb.width).toBe(480);
+    expect(thumb.height).toBe(270);
+  });
+
+  test('スクショが撮れないページ（非アクティブタブ）はサイトアイコンにする', async ({ context, sw, server, extPage }) => {
+    const url = `${server.origin}/article/background`;
+    await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+    const other = await context.newPage();
+    await other.goto(`${server.origin}/blank`);
+    await other.bringToFront();
+    const result = await runCommand(sw, tabId);
+    expect(result.status).toBe('created');
+    const thumb = await thumbInfo(extPage, result.bookmarkId);
+    expect(thumb.kind).toBe('favicon');
+  });
+});
