@@ -313,8 +313,9 @@ chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
   if (details.error !== 'net::ERR_ABORTED') await onNavigated(details);
 });
 
+// 読み込みの開始や URL の変更でも描き直すと、上の webNavigation の描き直しと同じ履歴検索を遷移のたびに重ねてしまう。
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
-  if (changeInfo.status || changeInfo.url) await refreshTab(tabId);
+  if (changeInfo.status === 'complete') await refreshTab(tabId);
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

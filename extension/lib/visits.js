@@ -1,9 +1,9 @@
 import { normalizeUrl, historySearchText } from './url.js';
 
-// 履歴の訪問は、webNavigation が知らせるナビゲーションの確定より数ミリ秒前に記録される（応答の遅いページでも同じ）。
-// 確定時刻ちょうどで切ると今回の訪問を「前回」と数えてしまう。確定時刻にいちばん近い訪問を選ぶと、直後に別タブで開いた訪問を
-// 今回と取り違えるので、確定以前のこの幅でいちばん新しい訪問を今回とする。
-const SAME_NAVIGATION_MS = 50;
+// 履歴の訪問は、webNavigation が知らせるナビゲーションの確定より前に記録される（実測では応答の遅いページでも数ミリ秒前だが、
+// 両者の時刻は別々に付くので、ブラウザが忙しいときに備えて幅を広めに取る）。確定時刻ちょうどで切ると今回の訪問を「前回」と数え、
+// 確定時刻にいちばん近い訪問を選ぶと直後に別タブで開いた訪問を今回と取り違えるので、確定以前のこの幅でいちばん新しい訪問を今回とする。
+const SAME_NAVIGATION_MS = 1000;
 
 function currentVisitCutoff(visitTimes, loadStartedAt) {
   const own = visitTimes.filter((t) => t <= loadStartedAt && t >= loadStartedAt - SAME_NAVIGATION_MS);
