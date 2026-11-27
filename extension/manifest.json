@@ -31,6 +31,12 @@
         "default": "Alt+Shift+B"
       },
       "description": "このページを pagemark に登録"
+    },
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+P"
+      },
+      "description": "pagemark を開く・閉じる"
     }
   },
   "permissions": [
@@ -43,9 +49,13 @@
     "favicon",
     "downloads",
     "alarms",
-    "webNavigation"
+    "webNavigation",
+    "sidePanel"
   ],
   "host_permissions": [
     "<all_urls>"
-  ]
+  ],
+  "side_panel": {
+    "default_path": "sidepanel/sidepanel.html"
+  }
 }

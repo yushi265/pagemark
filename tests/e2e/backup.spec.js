@@ -10,7 +10,7 @@ test('manifest の key で拡張 ID が固定される', async ({ extensionId })
 test('「今すぐバックアップ」で書き出しと同じ JSON がファイルに保存され、前回日時が出る', async ({ context, sw, extensionId, extPage }) => {
   await seedBookmarks(extPage, {
     folders: [{ name: '保存' }],
-    bookmarks: [{ title: 'バックアップ対象', url: 'https://backup.example/a', folder: '保存', color: '#0ea5e9', text: '本文', favorite: true }],
+    bookmarks: [{ title: 'バックアップ対象', url: 'https://backup.example/a', folder: '保存', color: '#0ea5e9', text: '本文', favorite: true, tags: ['控え', '大事'] }],
   });
   await sw.evaluate(() => {
     const original = chrome.downloads.download.bind(chrome.downloads);
@@ -37,8 +37,10 @@ test('「今すぐバックアップ」で書き出しと同じ JSON がファ�
   expect((await stat(item.filename)).size).toBeGreaterThan(100);
   const json = JSON.parse(await readFile(item.filename, 'utf8'));
   expect(json.format).toBe('pagemark');
-  expect(json.settings).toEqual({ backupIntervalHours: 24, backupKeep: 7 });
+  expect(json.settings).toEqual({ backupIntervalHours: 24, backupKeep: 7, toolbarOpens: 'sidepanel' });
   expect(json.bookmarks[0]).toMatchObject({ title: 'バックアップ対象', favorite: true, text: '本文' });
+  expect(json.bookmarks[0].tags.sort()).toEqual(['控え', '大事'].sort());
+  expect(json.tags.map((t) => t.name).sort()).toEqual(['控え', '大事'].sort());
   expect(json.bookmarks[0].thumbnail.data.length).toBeGreaterThan(50);
   expect(json.folders.map((f) => f.name)).toEqual(['保存']);
 });
@@ -49,7 +51,7 @@ test('設定で残す世代数を変えると、それを超えた自分のバ�
   await page.locator('#setting-interval').selectOption('12');
   await page.locator('#setting-keep').fill('2');
   await page.locator('#settings-form button[value="save"]').click();
-  await expect(page.locator('#status')).toHaveText('設定を保存しました（12 時間ごと、2 世代）');
+  await expect(page.locator('#status')).toHaveText('設定を保存しました（12 時間ごと、2 世代、アイコンでサイドパネル）');
   await expect.poll(() => sw.evaluate(async () => (await chrome.alarms.get('pagemark-backup'))?.periodInMinutes)).toBe(720);
 
   const ids = [];

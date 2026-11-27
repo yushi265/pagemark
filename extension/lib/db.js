@@ -2,12 +2,13 @@ import { openDB } from '../vendor/idb.js';
 import { normalizeUrl, hostnameOf } from './url.js';
 import { documentGrams } from './search-index.js';
 import { descendantIds, canMoveFolder } from './folder-tree.js';
+import { cleanTagName, tagKey, uniqueTagNames } from './tags.js';
 
 export const DB_NAME = 'pagemark';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 const BOOKMARK_STORES = ['bookmarks', 'thumbs', 'texts', 'grams', 'links'];
-const ALL_STORES = ['folders', ...BOOKMARK_STORES];
+const ALL_STORES = ['folders', 'tags', ...BOOKMARK_STORES];
 
 export class DuplicateBookmarkError extends Error {
   constructor(existing) {
@@ -38,7 +39,7 @@ export class ValidationError extends Error {
   }
 }
 
-function upgrade(db, oldVersion) {
+async function upgrade(db, oldVersion, _newVersion, tx) {
   if (oldVersion < 1) {
     const folders = db.createObjectStore('folders', { keyPath: 'id' });
     folders.createIndex('parentId', 'parentId');
@@ -52,6 +53,16 @@ function upgrade(db, oldVersion) {
     grams.createIndex('gram', 'grams', { multiEntry: true });
     db.createObjectStore('links', { keyPath: 'id' });
   }
+  if (oldVersion < 2) {
+    const tags = db.createObjectStore('tags', { keyPath: 'id' });
+    tags.createIndex('key', 'key', { unique: true });
+    const bookmarks = tx.objectStore('bookmarks');
+    bookmarks.createIndex('tagIds', 'tagIds', { multiEntry: true });
+    // 版 1 の項目に tagIds が無いままだと、読む側のすべてで欠けている場合を考えなければならない。
+    for (let cursor = await bookmarks.openCursor(); cursor; cursor = await cursor.continue()) {
+      if (!Array.isArray(cursor.value.tagIds)) await cursor.update({ ...cursor.value, tagIds: [] });
+    }
+  }
 }
 
 function abort(tx) {
@@ -61,6 +72,38 @@ function abort(tx) {
 
 function newId() {
   return crypto.randomUUID();
+}
+
+function requireTagName(name) {
+  const cleaned = cleanTagName(name);
+  if (!cleaned) throw new ValidationError('タグ名を入力してください');
+  return cleaned;
+}
+
+// 名前で受け取ったタグを ID に直す。無い名前は同じトランザクションで作るので、途中で失敗しても使われないタグは残らない。
+async function resolveTagIds(tx, names) {
+  const store = tx.objectStore('tags');
+  const ids = [];
+  for (const name of uniqueTagNames(names)) {
+    const key = tagKey(name);
+    let tag = await store.index('key').get(key);
+    if (!tag) {
+      tag = { id: newId(), name, key, createdAt: Date.now() };
+      await store.put(tag);
+    }
+    if (!ids.includes(tag.id)) ids.push(tag.id);
+  }
+  return ids;
+}
+
+// 確認ダイアログを出している間に別の画面で同じタグが付けられると、確認していないブックマークまで変えてしまうため、
+// 確認に出した対象（タグが付いていたブックマークの ID）を渡されたら、変更するトランザクションの中で同じかを照合する。
+function assertSameTagged(tagged, expectedBookmarkIds) {
+  if (!expectedBookmarkIds) return;
+  const now = tagged.map((b) => b.id).sort().join('\n');
+  if (now !== [...expectedBookmarkIds].sort().join('\n')) {
+    throw new ConcurrentChangeError('確認の後でこのタグの付いたブックマークが変わりました。件数を確かめ直してください');
+  }
 }
 
 function cleanName(name) {
@@ -83,6 +126,7 @@ export function buildBookmarkRecord(input, { now = Date.now(), thumbKind = null 
     siteName: String(input.siteName ?? '').trim() || hostnameOf(url),
     folderId: input.folderId ?? null,
     favorite: Boolean(input.favorite),
+    tagIds: [],
     createdAt: input.createdAt ?? now,
     updatedAt: input.updatedAt ?? now,
     thumbKind,
@@ -248,6 +292,7 @@ export class PagemarkDb {
       abort(tx);
       throw new NotFoundError('フォルダ');
     }
+    record.tagIds = await resolveTagIds(tx, input.tags ?? []);
     await putBookmarkRows(tx, record, { text, thumb });
     await tx.done;
     return record;
@@ -256,7 +301,7 @@ export class PagemarkDb {
   // 画面を開いている間に別タブの置き換え読み込みで同じ ID に別ページが入ることがあるため、
   // expectedUrl を渡されたら表示していたページと同じときだけ変更する。
   async updateBookmark(id, patch, { expectedUrl = null } = {}) {
-    const tx = this.idb.transaction(['folders', 'bookmarks', 'texts', 'grams'], 'readwrite');
+    const tx = this.idb.transaction(['folders', 'tags', 'bookmarks', 'texts', 'grams'], 'readwrite');
     const bookmarks = tx.objectStore('bookmarks');
     const record = await bookmarks.get(id);
     if (!record) {
@@ -278,6 +323,12 @@ export class PagemarkDb {
       }
       next.folderId = folderId;
     }
+    // tags は { add: 名前[], remove: ID[] } の差分で受け取り、今の記録に当てる（呼び出し元が見ていた一式で上書きしない）。
+    if (patch.tags) {
+      const kept = record.tagIds.filter((id) => !(patch.tags.remove ?? []).includes(id));
+      const added = await resolveTagIds(tx, patch.tags.add ?? []);
+      next.tagIds = [...new Set([...kept, ...added])];
+    }
     next.updatedAt = Date.now();
     await bookmarks.put(next);
     if (next.title !== record.title) {
@@ -296,6 +347,92 @@ export class PagemarkDb {
     }
     await deleteBookmarkRows(tx, id);
     await tx.done;
+  }
+
+  listTags() {
+    return this.idb.getAll('tags');
+  }
+
+  async createTag(name) {
+    const tx = this.idb.transaction('tags', 'readwrite');
+    const cleaned = requireTagName(name);
+    if (await tx.store.index('key').get(tagKey(cleaned))) {
+      abort(tx);
+      throw new ValidationError(`「${cleaned}」というタグはすでにあります`);
+    }
+    const tag = { id: newId(), name: cleaned, key: tagKey(cleaned), createdAt: Date.now() };
+    await tx.store.put(tag);
+    await tx.done;
+    return tag;
+  }
+
+  // ブックマークはタグを ID で持つので、名前を変えるのはタグ 1 件の書き換えで済み、付いている項目すべてに反映される。
+  async renameTag(id, name) {
+    const tx = this.idb.transaction('tags', 'readwrite');
+    const tag = await tx.store.get(id);
+    if (!tag) {
+      abort(tx);
+      throw new NotFoundError('タグ');
+    }
+    const cleaned = requireTagName(name);
+    const other = await tx.store.index('key').get(tagKey(cleaned));
+    if (other && other.id !== id) {
+      abort(tx);
+      throw new ValidationError(`「${other.name}」というタグがすでにあります。まとめるときは統合を使ってください`);
+    }
+    const next = { ...tag, name: cleaned, key: tagKey(cleaned) };
+    await tx.store.put(next);
+    await tx.done;
+    return next;
+  }
+
+  // 付いているブックマークから外すのと同じトランザクションで消さないと、存在しないタグを指す項目が残る。
+  async deleteTag(id, { expectedBookmarkIds = null } = {}) {
+    const tx = this.idb.transaction(['tags', 'bookmarks'], 'readwrite');
+    if (!(await tx.objectStore('tags').get(id))) {
+      abort(tx);
+      throw new NotFoundError('タグ');
+    }
+    const bookmarks = tx.objectStore('bookmarks');
+    const tagged = await bookmarks.index('tagIds').getAll(id);
+    try {
+      assertSameTagged(tagged, expectedBookmarkIds);
+    } catch (e) {
+      abort(tx);
+      throw e;
+    }
+    const now = Date.now();
+    for (const b of tagged) await bookmarks.put({ ...b, tagIds: b.tagIds.filter((t) => t !== id), updatedAt: now });
+    await tx.objectStore('tags').delete(id);
+    await tx.done;
+    return { bookmarkCount: tagged.length };
+  }
+
+  async mergeTags(sourceId, targetId, { expectedBookmarkIds = null } = {}) {
+    if (sourceId === targetId) throw new ValidationError('同じタグには統合できません');
+    const tx = this.idb.transaction(['tags', 'bookmarks'], 'readwrite');
+    const tags = tx.objectStore('tags');
+    const [source, target] = await Promise.all([tags.get(sourceId), tags.get(targetId)]);
+    if (!source || !target) {
+      abort(tx);
+      throw new NotFoundError('タグ');
+    }
+    const bookmarks = tx.objectStore('bookmarks');
+    const tagged = await bookmarks.index('tagIds').getAll(sourceId);
+    try {
+      assertSameTagged(tagged, expectedBookmarkIds);
+    } catch (e) {
+      abort(tx);
+      throw e;
+    }
+    const now = Date.now();
+    for (const b of tagged) {
+      const tagIds = b.tagIds.includes(targetId) ? b.tagIds.filter((t) => t !== sourceId) : b.tagIds.map((t) => (t === sourceId ? targetId : t));
+      await bookmarks.put({ ...b, tagIds, updatedAt: now });
+    }
+    await tags.delete(sourceId);
+    await tx.done;
+    return { bookmarkCount: tagged.length, target };
   }
 
   async getThumb(id) {
@@ -331,7 +468,8 @@ export class PagemarkDb {
 
 
   // 件数が多くてもチャンクに分けないのは、replace の途中で失敗したときに元のデータを失わないため。
-  async importRecords({ folders, entries }, mode) {
+  // entries の tags は名前で受け取り、同じ名前の既存タグがあればそれを使う（追加の読み込みでタグが二重にならない）。
+  async importRecords({ folders, tags = [], entries }, mode) {
     for (const f of folders) {
       if (typeof f?.id !== 'string' || typeof f.name !== 'string') throw new ValidationError('フォルダのデータが壊れています');
     }
@@ -352,6 +490,12 @@ export class PagemarkDb {
         if (mode === 'add' && (await tx.objectStore('folders').get(folder.id))) continue;
         await tx.objectStore('folders').put(folder);
       }
+      const tagStore = tx.objectStore('tags');
+      for (const t of tags) {
+        const name = requireTagName(t.name);
+        if (await tagStore.index('key').get(tagKey(name))) continue;
+        await tagStore.put({ id: newId(), name, key: tagKey(name), createdAt: Number.isFinite(t.createdAt) ? t.createdAt : Date.now() });
+      }
       const keyIndex = tx.objectStore('bookmarks').index('key');
       let added = 0;
       const skipped = [];
@@ -360,7 +504,8 @@ export class PagemarkDb {
           skipped.push(entry.record.url);
           continue;
         }
-        await putBookmarkRows(tx, entry.record, entry);
+        const record = { ...entry.record, tagIds: await resolveTagIds(tx, entry.tags ?? []) };
+        await putBookmarkRows(tx, record, entry);
         added += 1;
       }
       await tx.done;
@@ -378,10 +523,14 @@ export class PagemarkDb {
 
   // フォルダとブックマークを別々に読むと、その間の移動で書き出しが存在しないフォルダを指しうるため、同じ読み取りで揃える。
   async snapshotIndex() {
-    const tx = this.idb.transaction(['folders', 'bookmarks']);
-    const [folders, bookmarks] = await Promise.all([tx.objectStore('folders').getAll(), tx.objectStore('bookmarks').getAll()]);
+    const tx = this.idb.transaction(['folders', 'tags', 'bookmarks']);
+    const [folders, tags, bookmarks] = await Promise.all([
+      tx.objectStore('folders').getAll(),
+      tx.objectStore('tags').getAll(),
+      tx.objectStore('bookmarks').getAll(),
+    ]);
     await tx.done;
-    return { folders, bookmarks };
+    return { folders, tags, bookmarks };
   }
 
   // 数千件のサムネイルを 1 度に読むとメモリを圧迫するため 1 件ずつ読み、その間に変わった項目があれば
