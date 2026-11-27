@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { aggregateVisits, getPriorVisits, LOAD_MATCH_WINDOW_MS } from '../../extension/lib/visits.js';
+import { aggregateVisits, getPriorVisits } from '../../extension/lib/visits.js';
 
 const v = (visitId, visitTime) => ({ visitId: String(visitId), visitTime });
 
@@ -11,27 +11,28 @@ describe('aggregateVisits', () => {
     expect(result).toEqual({ count: 2, lastVisitTime: 5000 });
   });
 
-  it('読み込みの通知より少し前に記録された今回の訪問も除く', () => {
-    const result = aggregateVisits([v(1, 1000), v(2, load - LOAD_MATCH_WINDOW_MS + 1)], load);
+  it('ナビゲーションの確定より数ミリ秒前に記録された今回の訪問も除く', () => {
+    const result = aggregateVisits([v(1, 1000), v(2, load - 3)], load);
     expect(result).toEqual({ count: 1, lastVisitTime: 1000 });
   });
 
-  it('直前に同じページを見ていても、読み込みにいちばん近い訪問だけを今回の分とする', () => {
+  it('直前に同じページを見ていても、確定にいちばん近い訪問だけを今回の分とする', () => {
     const result = aggregateVisits([v(1, load - 700), v(2, load - 10)], load);
     expect(result).toEqual({ count: 1, lastVisitTime: load - 700 });
   });
 
-  it('今回の訪問が読み込みの通知より僅かに後に記録されても、その直前の訪問は前回として数える', () => {
+  it('今回の訪問がナビゲーションの確定より僅かに後に記録されても、その直前の訪問は前回として数える', () => {
     const result = aggregateVisits([v(1, load - 27), v(2, load + 0.156)], load);
     expect(result).toEqual({ count: 1, lastVisitTime: load - 27 });
   });
 
-  it('今回の訪問がまだ記録されていなくても、1 秒以上前の前回を今回とみなして落とさない', () => {
-    expect(aggregateVisits([v(1, load - 1400)], load)).toEqual({ count: 1, lastVisitTime: load - 1400 });
+  it('今回の訪問がまだ記録されていなくても、確定より前の前回を今回とみなして落とさない', () => {
+    expect(aggregateVisits([v(1, load - 200)], load)).toEqual({ count: 1, lastVisitTime: load - 200 });
   });
 
   it('ずっと後に別タブで開いた訪問を、今回の分と取り違えない', () => {
-    expect(aggregateVisits([v(1, load - 500), v(2, load + 120_000)], load)).toEqual({ count: 0, lastVisitTime: null });
+    const result = aggregateVisits([v(1, load - 500), v(2, load - 2), v(3, load + 120_000)], load);
+    expect(result).toEqual({ count: 1, lastVisitTime: load - 500 });
   });
 
   it('再読み込みの訪問は数えない', () => {

@@ -95,7 +95,7 @@ HEAD で確かめ、失敗したら GET でもう一度確かめます。Cookie 
 
 ## 権限
 
-`history`（訪問回数）、`tabs`、`scripting`（本文とサムネイル候補の抽出）、`contextMenus`、`storage`、`unlimitedStorage`（サムネイルと本文の保存）、`favicon`（サイトアイコン）、`downloads`・`alarms`（定期バックアップ）、`<all_urls>`（画面キャプチャ・画像取得・リンク確認）。
+`history`（訪問回数）、`webNavigation`（ページを開いた時刻をブラウザから受け取り、今回の訪問を前回と数えないため）、`tabs`、`scripting`（本文とサムネイル候補の抽出）、`contextMenus`、`storage`、`unlimitedStorage`（サムネイルと本文の保存）、`favicon`（サイトアイコン）、`downloads`・`alarms`（定期バックアップ）、`<all_urls>`（画面キャプチャ・画像取得・リンク確認）。
 
 `key` に入っているのは公開鍵だけです。対になる秘密鍵（`.crx` に固める場合だけ必要）はリポジトリに入れていません（`*.pem` は `.gitignore` 済み）。
 

@@ -1,24 +1,15 @@
 import { normalizeUrl, historySearchText } from './url.js';
 
-// 拡張の Service Worker が眠っていると、タブの読み込みを知らせる tabs.onUpdated は訪問の記録より遅れて届く。
-// 読み込み時刻ちょうどで切ると今回の訪問を「前回」と数えてしまうので、直前のこの幅にある訪問は今回の分とみなす。
-export const LOAD_MATCH_WINDOW_MS = 1000;
+// 履歴の訪問は、webNavigation が知らせるナビゲーションの確定より数ミリ秒前に記録される。確定時刻ちょうどで切ると
+// 今回の訪問を「前回」と数えてしまうが、この幅をまとめて今回とみなすと幅の中にある直前の前回まで落とすので、いちばん近い 1 件だけを今回とする。
+const SAME_NAVIGATION_MS = 50;
 
-// 今回の訪問は読み込みの通知とほぼ同時（小数ミリ秒の差で後のことも多い）に記録されるので、まず通知の直前以後で
-// いちばん近い訪問を今回の分とみなす。広い幅で通知より前の訪問を先に選ぶと、まだ記録されていない今回の代わりに
-// 直前の前回を落としてしまうため、前へさかのぼるのは Service Worker の起動遅れぶんの狭い幅に限る。
-const SAME_MOMENT_MS = 50;
-// 読み込みの遅いサーバーでは訪問の記録が通知より数秒後になる。それより後は別タブなどで開いた後の訪問で、
-// 今回の候補に入れると直前の本当の今回分を押しのけてしまう。
-const LATE_COMMIT_MS = 30_000;
-
-export function currentVisitCutoff(visitTimes, loadStartedAt) {
-  if (typeof loadStartedAt !== 'number') return null;
-  const nearest = (list) => list.reduce((best, t) => (best === null || Math.abs(t - loadStartedAt) < Math.abs(best - loadStartedAt) ? t : best), null);
-  const current = nearest(visitTimes.filter((t) => t >= loadStartedAt - SAME_MOMENT_MS && t <= loadStartedAt + LATE_COMMIT_MS));
-  if (current !== null) return Math.min(loadStartedAt, current);
-  const late = nearest(visitTimes.filter((t) => t >= loadStartedAt - LOAD_MATCH_WINDOW_MS && t < loadStartedAt));
-  return late === null ? loadStartedAt : late;
+function currentVisitCutoff(visitTimes, loadStartedAt) {
+  const distance = (t) => Math.abs(t - loadStartedAt);
+  const near = visitTimes.filter((t) => distance(t) <= SAME_NAVIGATION_MS);
+  if (near.length === 0) return loadStartedAt;
+  const current = near.reduce((best, t) => (distance(t) < distance(best) ? t : best));
+  return Math.min(loadStartedAt, current);
 }
 
 export function aggregateVisits(visits, loadStartedAt) {
@@ -29,11 +20,11 @@ export function aggregateVisits(visits, loadStartedAt) {
     if (v && typeof v.visitTime === 'number') byId.set(v.visitId ?? `${v.visitTime}`, v.visitTime);
   }
   let times = [...byId.values()].sort((a, b) => a - b);
-  const cutoff = currentVisitCutoff(times, loadStartedAt);
-  if (cutoff === null) {
+  if (typeof loadStartedAt !== 'number') {
     // 読み込み時刻が分からないタブ（拡張の導入前から開いていたもの）で全件数えると、今見ている分まで「前回」になる。
     times = times.slice(0, -1);
   } else {
+    const cutoff = currentVisitCutoff(times, loadStartedAt);
     times = times.filter((t) => t < cutoff);
   }
   return {

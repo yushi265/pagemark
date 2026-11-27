@@ -44,8 +44,7 @@ const loadKey = (tabId) => `load:${tabId}`;
 const noticeKey = (tabId) => `notice:${tabId}`;
 
 // リロードやクエリだけの変更で読み込み時刻を更新すると、直前の閲覧が「前回の訪問」に数えられてしまう。
-async function recordLoad(tabId, url) {
-  const at = Date.now();
+async function recordLoad(tabId, url, at) {
   const key = normalizeUrl(url);
   if (!key) {
     await chrome.storage.session.remove(loadKey(tabId));
@@ -298,8 +297,18 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   return true;
 });
 
-chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
-  if (changeInfo.status === 'loading' || changeInfo.url) await recordLoad(tabId, tab.url);
+// tabs.onUpdated を受け取った時刻を読み込み時刻にすると、ブラウザ起動直後のように Service Worker の起動を待つ間だけ遅れ、
+// 今回の訪問を「前回」と数えてしまう。webNavigation はブラウザ側でナビゲーションが確定した時刻を持っている。
+async function onNavigated(details) {
+  if (details.frameId !== 0 || details.tabId < 0) return;
+  await recordLoad(details.tabId, details.url, details.timeStamp);
+  await refreshTab(details.tabId);
+}
+
+chrome.webNavigation.onCommitted.addListener(onNavigated);
+chrome.webNavigation.onHistoryStateUpdated.addListener(onNavigated);
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   if (changeInfo.status || changeInfo.url) await refreshTab(tabId);
 });
 
