@@ -44,15 +44,17 @@ const loadKey = (tabId) => `load:${tabId}`;
 const noticeKey = (tabId) => `notice:${tabId}`;
 
 // リロードやクエリだけの変更で読み込み時刻を更新すると、直前の閲覧が「前回の訪問」に数えられてしまう。
-async function recordLoad(tabId, url, at) {
+// ただしソース表示は view-source: を外した同じ URL で確定するので、同じページかどうかだけで続きとみなすと、ソース表示から
+// 戻った再訪を続きと取り違える。リロード以外で同じ URL がもう一度確定したときは新しい読み込みとして扱う。
+async function recordLoad(tabId, url, at, { committedAgain = false } = {}) {
   const key = normalizeUrl(url);
   if (!key) {
     await chrome.storage.session.remove(loadKey(tabId));
     return;
   }
   const prev = (await chrome.storage.session.get(loadKey(tabId)))[loadKey(tabId)];
-  if (!prev || prev.key !== key) {
-    await chrome.storage.session.set({ [loadKey(tabId)]: { key, at } });
+  if (!prev || prev.key !== key || (committedAgain && prev.url === url)) {
+    await chrome.storage.session.set({ [loadKey(tabId)]: { key, url, at } });
     await chrome.storage.session.remove(noticeKey(tabId));
   }
 }
@@ -299,14 +301,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
 // tabs.onUpdated を受け取った時刻を読み込み時刻にすると、ブラウザ起動直後のように Service Worker の起動を待つ間だけ遅れ、
 // 今回の訪問を「前回」と数えてしまう。webNavigation はブラウザ側でナビゲーションが確定した時刻を持っている。
-async function onNavigated(details) {
+async function onNavigated(details, options) {
   if (details.frameId !== 0 || details.tabId < 0) return;
-  await recordLoad(details.tabId, details.url, details.timeStamp);
+  await recordLoad(details.tabId, details.url, details.timeStamp, options);
   await refreshTab(details.tabId);
 }
 
-chrome.webNavigation.onCommitted.addListener(onNavigated);
-chrome.webNavigation.onHistoryStateUpdated.addListener(onNavigated);
+chrome.webNavigation.onCommitted.addListener((details) => onNavigated(details, { committedAgain: details.transitionType !== 'reload' }));
+// replaceState などで同じ URL のまま履歴の状態だけを書き換えるページがあり、それを新しい読み込みとみなすと今の閲覧を「前回」と数える。
+chrome.webNavigation.onHistoryStateUpdated.addListener((details) => onNavigated(details));
 // エラーページは onCommitted を伴わない。同じ通知は中止された読み込み（204・ダウンロード・停止）でも届き、そのときは元のページが
 // 残っている。タブの今の URL で見分けると、通知の処理が遅れて元のページへ戻った後ではエラーページを見落とすので、エラーの種類で見分ける。
 chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
