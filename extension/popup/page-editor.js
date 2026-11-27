@@ -17,11 +17,13 @@ export function createPageEditor({ db, onChange = () => {} }) {
   // 見えている前のページではなく切り替え先を対象にしてしまうので受け付けない。
   let ready = false;
 
+  // ready を下ろすだけだと、ロックの前に始まった表示が後から終わってフォームを開け直してしまうので、順番も進める。
   function lock() {
     ready = false;
     $('form').inert = true;
     deleteArmedUntil = 0;
     $('delete').textContent = '削除';
+    return ++seq;
   }
   const tagInput = new TagInput($('tags'));
 
@@ -114,8 +116,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
 
   // タブを素早く切り替えると前のタブの読み込みが後から終わることがあるため、最後に始めた表示だけを画面に出す。
   async function show(tabId) {
-    const mySeq = ++seq;
-    lock();
+    const mySeq = lock();
     state.tabId = tabId;
     state.initial = null;
     if (tabId === null) {
@@ -268,6 +269,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
 
   return {
     show,
+    lock,
     isDirty,
     showNotice,
     get tabId() {
