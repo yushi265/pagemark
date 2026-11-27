@@ -4,13 +4,13 @@ import { formatDateTime } from '../lib/badge.js';
 import { linkStatusLabel } from '../lib/link-status.js';
 import { sendMessage, notifyDataChanged } from '../lib/messaging.js';
 import { TagInput } from '../lib/tag-input.js';
-import { sameTagNames } from '../lib/tags.js';
+import { sameTagNames, tagChanges } from '../lib/tags.js';
 
 const $ = (id) => document.getElementById(id);
 
 // popup とサイドパネルで同じ「今のページ」の登録・編集フォームを使う。サイドパネルはタブを切り替えるたびに show() を呼び直す。
 export function createPageEditor({ db, onChange = () => {} }) {
-  const state = { tabId: null, page: null, bookmark: null, favorite: false, thumbUrl: null, initial: null, tagNames: new Map() };
+  const state = { tabId: null, page: null, bookmark: null, favorite: false, thumbUrl: null, initial: null, shownTags: [], tagNames: new Map() };
   let seq = 0;
   let deleteArmedUntil = 0;
   const tagInput = new TagInput($('tags'));
@@ -63,7 +63,8 @@ export function createPageEditor({ db, onChange = () => {} }) {
     $('title').value = bm ? bm.title : state.page.title;
     await renderFolders(bm?.folderId ?? null);
     setFavorite(bm ? bm.favorite : false);
-    tagInput.names = bm ? bm.tagIds.map((id) => state.tagNames.get(id)).filter(Boolean) : [];
+    state.shownTags = bm ? bm.tagIds.filter((id) => state.tagNames.has(id)).map((id) => ({ id, name: state.tagNames.get(id) })) : [];
+    tagInput.names = state.shownTags.map((t) => t.name);
     $('submit').textContent = bm ? '保存' : '登録';
     $('delete').hidden = !bm;
     $('delete').textContent = '削除';
@@ -163,8 +164,12 @@ export function createPageEditor({ db, onChange = () => {} }) {
         if (fields.title !== state.initial.title) patch.title = fields.title;
         if (fields.folderId !== state.initial.folderId) patch.folderId = fields.folderId;
         if (fields.favorite !== state.initial.favorite) patch.favorite = fields.favorite;
-        if (!sameTagNames(fields.tags, state.initial.tags)) patch.tags = fields.tags;
-        state.bookmark = Object.keys(patch).length ? await db.updateBookmark(shown.id, patch, { expectedUrl: shown.url }) : shown;
+        const tags = tagChanges(state.shownTags, fields.tags);
+        if (tags) patch.tags = tags;
+        const updated = Object.keys(patch).length ? await db.updateBookmark(shown.id, patch, { expectedUrl: shown.url }) : shown;
+        // 保存中に別のタブへ切り替わっていたら、その結果を今のタブのフォームに持ち込まない。
+        if (mySeq !== seq) return;
+        state.bookmark = updated;
         showNotice('保存しました');
       } else {
         button.textContent = '登録中…';
@@ -177,6 +182,11 @@ export function createPageEditor({ db, onChange = () => {} }) {
           favorite: fields.favorite,
           tags: fields.tags,
         });
+        if (mySeq !== seq) {
+          await notifyDataChanged();
+          onChange();
+          return;
+        }
         state.bookmark = result.bookmark;
         showNotice(result.status === 'created' ? '登録しました' : '登録済みのページです。内容を編集できます。');
       }
@@ -184,6 +194,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
       onChange();
       if (mySeq === seq) await renderForm(mySeq);
     } catch (e) {
+      if (mySeq !== seq) return;
       showNotice(e.message, true);
       $('submit').textContent = state.bookmark ? '保存' : '登録';
     } finally {
@@ -204,15 +215,17 @@ export function createPageEditor({ db, onChange = () => {} }) {
     }
     deleteArmedUntil = 0;
     $('delete').textContent = '削除';
+    const mySeq = seq;
     try {
       await db.deleteBookmark(state.bookmark.id, { expectedUrl: state.bookmark.url });
-      state.bookmark = null;
       await notifyDataChanged();
       onChange();
+      if (mySeq !== seq) return;
+      state.bookmark = null;
       showNotice('削除しました');
-      await renderForm(seq);
+      await renderForm(mySeq);
     } catch (e) {
-      showNotice(e.message, true);
+      if (mySeq === seq) showNotice(e.message, true);
     }
   }
 

@@ -77,6 +77,18 @@ test('編集ダイアログでタグを付け外しでき、入力中に既存�
   await expect(page.locator('#edit-dialog')).toBeVisible();
   await input.fill('メモ, 一時');
   await expect(page.locator('#edit-tags .tag-chip')).toHaveCount(4);
+  // IME の変換中に読点が入っても確定せず、変換が終わってから区切る。
+  await input.evaluate((el) => {
+    el.value = 'かんじ、';
+    el.dispatchEvent(new InputEvent('input', { isComposing: true }));
+  });
+  await expect(page.locator('#edit-tags .tag-chip')).toHaveCount(4);
+  await input.evaluate((el) => {
+    el.value = '漢字、';
+    el.dispatchEvent(new CompositionEvent('compositionend', { data: '漢字、' }));
+  });
+  await expect(page.locator('#edit-tags .tag-chip')).toHaveCount(5);
+  await page.locator('#edit-tags .tag-chip', { hasText: '漢字' }).locator('button').click();
   await page.locator('#edit-tags .tag-chip', { hasText: 'スパイス' }).locator('button').click();
   await page.locator('#edit-dialog').screenshot({ path: join(SCREENSHOT_DIR, 'edit-tags.png') });
   await page.locator('#edit-form button[value="save"]').click();
@@ -251,4 +263,23 @@ test('ツールバーのアイコンは既定でサイドパネルを開閉し�
   // Service Worker が起き直しても設定どおりに戻す。
   await sw.evaluate(() => globalThis.pagemark.applyToolbarMode());
   await expect.poll(behavior).toEqual({ popup: `chrome-extension://${extensionId}/popup/popup.html`, panel: false });
+});
+
+test('サイドパネル：登録中に別のタブへ移っても、移った先のフォームで前のページを書き換えない', async ({ context, sw, extensionId, extPage, server }) => {
+  const a = `${server.origin}/article/A`;
+  await seedBookmarks(extPage, { bookmarks: [{ title: '登録済み A', url: a }] });
+  const { windowId, tabIds } = await openWindowWith(sw, [a, `${server.origin}/og`]);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#page-title')).toHaveText('og ページ');
+  // 登録の完了（サムネイルの取得を含む）を待たずに A へ移る。
+  await panel.locator('#submit').click();
+  await sw.evaluate((id) => chrome.tabs.update(id, { active: true }), tabIds[0]);
+  await expect(panel.locator('#title')).toHaveValue('登録済み A');
+  await expect.poll(async () => (await listBookmarks(extPage)).length).toBe(2);
+  await expect(panel.locator('#title')).toHaveValue('登録済み A');
+  await panel.locator('#title').fill('A を直した');
+  await panel.locator('#submit').click();
+  await expect(panel.locator('#notice')).toHaveText('保存しました');
+  const titles = (await listBookmarks(extPage)).map((b) => b.title).sort();
+  expect(titles).toEqual(['A を直した', 'og ページ'].sort());
 });

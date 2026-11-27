@@ -313,7 +313,12 @@ export class PagemarkDb {
       }
       next.folderId = folderId;
     }
-    if ('tags' in patch) next.tagIds = await resolveTagIds(tx, patch.tags ?? []);
+    // tags は { add: 名前[], remove: ID[] } の差分で受け取り、今の記録に当てる（呼び出し元が見ていた一式で上書きしない）。
+    if (patch.tags) {
+      const kept = record.tagIds.filter((id) => !(patch.tags.remove ?? []).includes(id));
+      const added = await resolveTagIds(tx, patch.tags.add ?? []);
+      next.tagIds = [...new Set([...kept, ...added])];
+    }
     next.updatedAt = Date.now();
     await bookmarks.put(next);
     if (next.title !== record.title) {

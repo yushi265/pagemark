@@ -6,7 +6,7 @@ import { searchBookmarks } from '../../extension/lib/search.js';
 import { exportData, parseExport, importData } from '../../extension/lib/transfer.js';
 import { runBackup } from '../../extension/lib/backup.js';
 import { filterBookmarks, ROOT, tagCounts } from '../../extension/lib/bookmark-filter.js';
-import { splitTagInput, cleanTagName } from '../../extension/lib/tags.js';
+import { splitTagInput, cleanTagName, tagChanges } from '../../extension/lib/tags.js';
 
 let n = 0;
 let db;
@@ -47,12 +47,43 @@ describe('ブックマークへのタグ付け', () => {
 
   it('編集でタグを付け外しできる', async () => {
     const a = await add('https://a.example/', { tags: ['料理'] });
-    await db.updateBookmark(a.id, { tags: ['旅行', '温泉'] });
+    const [cooking] = await db.listTags();
+    await db.updateBookmark(a.id, { tags: { add: ['旅行', '温泉'], remove: [cooking.id] } });
     expect(await tagNamesOf(a.id)).toEqual(['旅行', '温泉'].sort());
-    await db.updateBookmark(a.id, { tags: [] });
+    const now = (await db.getBookmark(a.id)).tagIds;
+    await db.updateBookmark(a.id, { tags: { add: [], remove: now } });
     expect(await tagNamesOf(a.id)).toEqual([]);
     // 外したタグそのものは管理画面で使えるよう残る。
     expect((await db.listTags()).map((t) => t.name).sort()).toEqual(['旅行', '料理', '温泉'].sort());
+  });
+
+  it('画面に出したタグと入力から、外すタグの ID と足す名前だけを求める', () => {
+    const shown = [{ id: 't1', name: '料理' }, { id: 't2', name: '旅行' }];
+    expect(tagChanges(shown, ['旅行', 'りょうり', 'ﾘｮｺｳ'])).toEqual({ add: ['りょうり', 'ﾘｮｺｳ'], remove: ['t1'] });
+    expect(tagChanges(shown, ['旅行', '料理'])).toBeNull();
+  });
+
+  it('編集中に別の画面で名前を変えられたタグは、別のタグを足して保存しても外れず、古い名前でも作り直さない', async () => {
+    const a = await add('https://a.example/', { tags: ['旅行'] });
+    const [travel] = await db.listTags();
+    const shown = [{ id: travel.id, name: '旅行' }];
+    await db.renameTag(travel.id, '出張');
+    await db.updateBookmark(a.id, { tags: tagChanges(shown, ['旅行', 'メモ']) });
+    expect(await tagNamesOf(a.id)).toEqual(['メモ', '出張'].sort());
+    expect((await db.listTags()).map((t) => t.name).sort()).toEqual(['メモ', '出張'].sort());
+  });
+
+  it('編集中に別の画面で統合されたタグは、保存しても統合先のまま残る', async () => {
+    const a = await add('https://a.example/', { tags: ['JS'] });
+    await add('https://b.example/', { tags: ['JavaScript'] });
+    const tags = await db.listTags();
+    const js = tags.find((t) => t.name === 'JS');
+    const full = tags.find((t) => t.name === 'JavaScript');
+    const shown = [{ id: js.id, name: 'JS' }];
+    await db.mergeTags(js.id, full.id);
+    await db.updateBookmark(a.id, { tags: tagChanges(shown, ['JS', 'メモ']) });
+    expect(await tagNamesOf(a.id)).toEqual(['JavaScript', 'メモ'].sort());
+    expect((await db.listTags()).map((t) => t.name)).not.toContain('JS');
   });
 
   it('タグ以外を変える編集では付いているタグを変えない', async () => {
@@ -268,7 +299,7 @@ describe('版 1 からの更新', () => {
     const upgraded = await PagemarkDb.open(name);
     try {
       expect(await upgraded.getBookmark('old')).toMatchObject({ title: '古い', tagIds: [] });
-      await upgraded.updateBookmark('old', { tags: ['あとで'] });
+      await upgraded.updateBookmark('old', { tags: { add: ['あとで'], remove: [] } });
       expect((await upgraded.listTags()).map((t) => t.name)).toEqual(['あとで']);
     } finally {
       upgraded.close();

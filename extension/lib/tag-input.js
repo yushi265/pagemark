@@ -43,10 +43,15 @@ export class TagInput {
       this.add([button.dataset.name]);
       this.input.focus();
     });
-    this.input.addEventListener('input', () => {
+    // 変換中の文字列には読点が入りうるので、確定してから区切る。
+    const splitIfNeeded = () => {
       if (/[,，、]/u.test(this.input.value)) this.commitText();
       this.renderSuggestions();
+    };
+    this.input.addEventListener('input', (e) => {
+      if (!e.isComposing) splitIfNeeded();
     });
+    this.input.addEventListener('compositionend', splitIfNeeded);
     this.input.addEventListener('keydown', (e) => {
       if (e.isComposing) return;
       if (e.key === 'Enter' && this.input.value.trim()) {

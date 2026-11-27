@@ -191,8 +191,8 @@ chrome.windows.onCreated.addListener((w) => {
 chrome.windows.onRemoved.addListener((id) => plainWindows.delete(id));
 
 // 呼び出し元のイベント処理の中で、await より前に呼ぶこと（利用者の操作として扱われなくなる）。
-function openSidePanelNow(tab) {
-  if (toolbarOpens !== 'sidepanel' || !windowsKnown || !plainWindows.has(tab?.windowId)) return null;
+function openSidePanelIn(tab) {
+  if (!chrome.sidePanel || !windowsKnown || !plainWindows.has(tab?.windowId)) return null;
   return chrome.sidePanel.open({ windowId: tab.windowId }).then(
     () => true,
     () => false,
@@ -251,15 +251,15 @@ export async function quickRegister(tab, { sidePanel = null } = {}) {
 }
 
 function onCommand(command, tab) {
-  if (command === 'register-page') return quickRegister(tab, { sidePanel: openSidePanelNow(tab) });
+  if (command === 'register-page') return quickRegister(tab, { sidePanel: toolbarOpens === 'sidepanel' ? openSidePanelIn(tab) : null });
   return undefined;
 }
 
 function onMenuClicked(info, tab) {
-  if (info.menuItemId === MENU_REGISTER) return quickRegister(tab, { sidePanel: openSidePanelNow(tab) });
+  if (info.menuItemId === MENU_REGISTER) return quickRegister(tab, { sidePanel: toolbarOpens === 'sidepanel' ? openSidePanelIn(tab) : null });
   if (info.menuItemId === MENU_OPEN_LIST) return chrome.tabs.create({ url: chrome.runtime.getURL(LIST_PAGE) });
   // ポップアップの設定でも、右クリックからはサイドパネルを開けるようにしておく。
-  if (info.menuItemId === MENU_OPEN_SIDE_PANEL && tab?.windowId !== undefined) return chrome.sidePanel.open({ windowId: tab.windowId });
+  if (info.menuItemId === MENU_OPEN_SIDE_PANEL) return openSidePanelIn(tab);
   return undefined;
 }
 

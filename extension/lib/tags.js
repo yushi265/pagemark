@@ -39,6 +39,16 @@ export function uniqueTagNames(names) {
   return [...seen.values()];
 }
 
+// 画面に出したタグ（ID と名前）と今の入力から、外す ID と足す名前を求める。保存時に一式で置き換えると、
+// 開いている間に別の画面で名前変更・統合されたタグを、古い名前で作り直してしまう。
+export function tagChanges(shown, names) {
+  const keys = new Set(names.map(tagKey));
+  const shownKeys = new Set(shown.map((t) => tagKey(t.name)));
+  const remove = shown.filter((t) => !keys.has(tagKey(t.name))).map((t) => t.id);
+  const add = uniqueTagNames(names).filter((n) => !shownKeys.has(tagKey(n)));
+  return remove.length === 0 && add.length === 0 ? null : { add, remove };
+}
+
 export function sameTagNames(a, b) {
   const ka = new Set(a.map(tagKey));
   const kb = new Set(b.map(tagKey));

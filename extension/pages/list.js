@@ -9,7 +9,7 @@ import { notifyDataChanged } from '../lib/messaging.js';
 import { setupTransfer } from './transfer-ui.js';
 import { ALL, ROOT, filterBookmarks, tagCounts } from '../lib/bookmark-filter.js';
 import { TagInput } from '../lib/tag-input.js';
-import { compareTags, sameTagNames } from '../lib/tags.js';
+import { compareTags, tagChanges } from '../lib/tags.js';
 
 const DRAG_FOLDER = 'application/x-pagemark-folder';
 const DRAG_BOOKMARK = 'application/x-pagemark-bookmark';
@@ -516,9 +516,9 @@ function openEdit(id) {
   editState.id = id;
   editState.url = bm.url;
   editState.favorite = bm.favorite;
-  const tagNames = bm.tagIds.map((t) => state.tagNames.get(t)).filter(Boolean);
-  editState.initial = { title: bm.title, folderId: bm.folderId ?? null, favorite: bm.favorite, tags: tagNames };
-  editTags.names = tagNames;
+  editState.shownTags = bm.tagIds.filter((t) => state.tagNames.has(t)).map((id) => ({ id, name: state.tagNames.get(id) }));
+  editState.initial = { title: bm.title, folderId: bm.folderId ?? null, favorite: bm.favorite };
+  editTags.names = editState.shownTags.map((t) => t.name);
   $('edit-url').href = bm.url;
   $('edit-url').textContent = bm.url;
   $('edit-title').value = bm.title;
@@ -566,7 +566,8 @@ $('edit-dialog').addEventListener('close', async () => {
     if ($('edit-title').value !== editState.initial.title) patch.title = $('edit-title').value;
     if (($('edit-folder').value || null) !== editState.initial.folderId) patch.folderId = $('edit-folder').value || null;
     if (editState.favorite !== editState.initial.favorite) patch.favorite = editState.favorite;
-    if (!sameTagNames(editTags.names, editState.initial.tags)) patch.tags = editTags.names;
+    const tags = tagChanges(editState.shownTags, editTags.names);
+    if (tags) patch.tags = tags;
     if (Object.keys(patch).length === 0) return;
     await state.db.updateBookmark(editState.id, patch, { expectedUrl: editState.url });
     await afterMutation();
