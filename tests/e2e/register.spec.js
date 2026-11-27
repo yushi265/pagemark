@@ -200,15 +200,25 @@ test.describe('訪問済みバッジ', () => {
     const url = `${server.origin}/article/view-source`;
     const page = await openTarget(context, url);
     const tabId = await tabIdOf(sw, url);
+    const badge = () => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+    const count = () => sw.evaluate(async (id) => (await globalThis.pagemark.getPageState(id)).visits.count, tabId);
+
     await page.goto(`view-source:${url}`);
     await page.goto(url);
     await page.waitForTimeout(300);
-    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('1');
+    await expect.poll(badge).toBe('1');
+
+    // 最新の訪問を今回とみなす推定に頼らず、戻ったときの読み込み時刻で数えていることを、別タブの訪問を後に足して確かめる。
+    await page.waitForTimeout(1500);
+    const other = await openTarget(context, url);
+    await expect.poll(() => sw.evaluate(async (u) => (await chrome.tabs.query({ url: u })).length, url)).toBe(2);
+    expect(await count()).toBe(1);
+    await other.close();
 
     await page.goto(`view-source:${url}?page=2`);
     await page.goto(url);
     await page.waitForTimeout(300);
-    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
+    await expect.poll(badge).toBe('3');
   });
 
   test('起動待ちで通知がまとめて届いても、ページの移り変わりを順に記録する', async ({ context, sw, server }) => {
