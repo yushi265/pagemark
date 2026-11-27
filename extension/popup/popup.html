@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>pagemark</title>
+  <link rel="stylesheet" href="../styles/base.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <main id="app" aria-live="polite">
+    <header class="page">
+      <img id="favicon" alt="" width="16" height="16">
+      <div class="page-text">
+        <div id="page-title" class="page-title"></div>
+        <div id="page-host" class="page-host"></div>
+      </div>
+    </header>
+    <section id="visit" class="visit"></section>
+    <p id="notice" class="notice" hidden></p>
+    <p id="unsupported" class="muted" hidden>このページは登録できません（http/https のページだけ対象です）。</p>
+
+    <form id="form" hidden>
+      <img id="thumb" class="thumb" alt="" hidden>
+      <label>タイトル<input id="title" type="text" required></label>
+      <label>フォルダ<select id="folder"></select></label>
+      <div class="row">
+        <button type="button" id="favorite" class="star-toggle" aria-pressed="false" title="お気に入り">★</button>
+        <span id="meta" class="muted"></span>
+      </div>
+      <div class="row actions">
+        <button type="button" id="delete" class="danger" hidden>削除</button>
+        <span class="spacer"></span>
+        <button type="submit" id="submit" class="primary">登録</button>
+      </div>
+    </form>
+
+    <footer>
+      <button type="button" id="open-list">一覧を開く</button>
+    </footer>
+  </main>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

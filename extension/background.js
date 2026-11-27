@@ -1,0 +1,199 @@
+import { PagemarkDb } from './lib/db.js';
+import { normalizeUrl } from './lib/url.js';
+import { getPriorVisits } from './lib/visits.js';
+import { registerTab } from './lib/register.js';
+import { badgeFor } from './lib/badge.js';
+
+const MENU_REGISTER = 'pagemark-register';
+const MENU_OPEN_LIST = 'pagemark-open-list';
+const LIST_PAGE = 'pages/list.html';
+
+const ICONS = {
+  default: { 16: 'icons/default-16.png', 32: 'icons/default-32.png', 48: 'icons/default-48.png', 128: 'icons/default-128.png' },
+  saved: { 16: 'icons/saved-16.png', 32: 'icons/saved-32.png', 48: 'icons/saved-48.png', 128: 'icons/saved-128.png' },
+};
+
+let dbPromise = null;
+function getDb() {
+  dbPromise ??= PagemarkDb.open();
+  return dbPromise;
+}
+
+// Service Worker は止まって再起動されるため、タブごとの読み込み開始時刻はメモリではなく session ストレージに置く。
+const loadKey = (tabId) => `load:${tabId}`;
+const noticeKey = (tabId) => `notice:${tabId}`;
+
+// リロードや同じページ内のクエリ変更は「今開いている分」の続きとして扱い、読み込み時刻を更新しない。
+async function recordLoad(tabId, url) {
+  const at = Date.now();
+  const key = normalizeUrl(url);
+  if (!key) {
+    await chrome.storage.session.remove(loadKey(tabId));
+    return;
+  }
+  const prev = (await chrome.storage.session.get(loadKey(tabId)))[loadKey(tabId)];
+  if (!prev || prev.key !== key) {
+    await chrome.storage.session.set({ [loadKey(tabId)]: { key, at } });
+  }
+}
+
+export async function getPageState(tabId) {
+  const tab = await chrome.tabs.get(tabId);
+  const key = normalizeUrl(tab.url);
+  if (!key) return { supported: false, tabId, url: tab.url ?? '', title: tab.title ?? '' };
+  const load = (await chrome.storage.session.get(loadKey(tabId)))[loadKey(tabId)];
+  const db = await getDb();
+  const [visits, bookmark] = await Promise.all([
+    getPriorVisits(chrome.history, tab.url, load?.key === key ? load.at : undefined),
+    db.findBookmarkByUrl(tab.url),
+  ]);
+  return { supported: true, tabId, url: tab.url, title: tab.title ?? '', key, visits, bookmark };
+}
+
+const refreshSeq = new Map();
+
+async function refreshTab(tabId) {
+  const seq = (refreshSeq.get(tabId) ?? 0) + 1;
+  refreshSeq.set(tabId, seq);
+  let state;
+  try {
+    state = await getPageState(tabId);
+  } catch {
+    return;
+  }
+  // 古い計算結果が新しいナビゲーションの表示を上書きしないよう、最後に始めた更新だけを反映する。
+  if (refreshSeq.get(tabId) !== seq) return;
+  const badge = badgeFor(state);
+  try {
+    await Promise.all([
+      chrome.action.setIcon({ tabId, path: badge.saved ? ICONS.saved : ICONS.default }),
+      chrome.action.setBadgeText({ tabId, text: badge.text }),
+      chrome.action.setBadgeBackgroundColor({ tabId, color: '#b45309' }),
+      chrome.action.setBadgeTextColor({ tabId, color: '#ffffff' }),
+      chrome.action.setTitle({ tabId, title: badge.title }),
+    ]);
+  } catch {
+    // 更新中にタブが閉じられた場合。
+  }
+}
+
+async function refreshAllTabs() {
+  const tabs = await chrome.tabs.query({});
+  await Promise.all(tabs.map((t) => refreshTab(t.id)));
+}
+
+async function flashBadge(tabId, text, color) {
+  try {
+    await chrome.action.setBadgeBackgroundColor({ tabId, color });
+    await chrome.action.setBadgeText({ tabId, text });
+  } catch {
+    return;
+  }
+  setTimeout(() => refreshTab(tabId), 1500);
+}
+
+async function openEditor(tab, result) {
+  await chrome.storage.session.set({ [noticeKey(tab.id)]: { status: result.status, bookmarkId: result.bookmark.id, at: Date.now() } });
+  try {
+    await chrome.action.openPopup({ windowId: tab.windowId });
+    return 'popup';
+  } catch {
+    // ウィンドウが前面にないなどで popup を開けないとき。既存の編集は一覧ページで開く。
+    if (result.status === 'exists') {
+      await chrome.tabs.create({ url: chrome.runtime.getURL(`${LIST_PAGE}#edit=${result.bookmark.id}`), index: tab.index + 1 });
+      return 'list';
+    }
+    return 'none';
+  }
+}
+
+export async function quickRegister(tab) {
+  const target = tab?.id !== undefined && tab.url ? tab : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+  if (!target) return { status: 'error', message: 'タブが見つかりません' };
+  if (!normalizeUrl(target.url)) {
+    await flashBadge(target.id, '×', '#b91c1c');
+    return { status: 'unsupported' };
+  }
+  try {
+    const result = await registerTab(await getDb(), target);
+    await refreshTab(target.id);
+    if (result.status === 'created') await flashBadge(target.id, '✓', '#15803d');
+    const opened = await openEditor(target, result);
+    return { status: result.status, bookmarkId: result.bookmark.id, opened, thumbAttempts: result.thumbAttempts };
+  } catch (e) {
+    await flashBadge(target.id, '×', '#b91c1c');
+    return { status: 'error', message: String(e?.message ?? e) };
+  }
+}
+
+function onCommand(command, tab) {
+  if (command === 'register-page') return quickRegister(tab);
+  return undefined;
+}
+
+function onMenuClicked(info, tab) {
+  if (info.menuItemId === MENU_REGISTER) return quickRegister(tab);
+  if (info.menuItemId === MENU_OPEN_LIST) return chrome.tabs.create({ url: chrome.runtime.getURL(LIST_PAGE) });
+  return undefined;
+}
+
+async function handleMessage(message) {
+  switch (message?.type) {
+    case 'getPageState':
+      return getPageState(message.tabId);
+    case 'register': {
+      const tab = await chrome.tabs.get(message.tabId);
+      const result = await registerTab(await getDb(), tab, {
+        title: message.title,
+        folderId: message.folderId ?? null,
+        favorite: message.favorite ?? false,
+      });
+      await refreshTab(tab.id);
+      return { status: result.status, bookmark: result.bookmark, thumbAttempts: result.thumbAttempts };
+    }
+    case 'takeNotice': {
+      const key = noticeKey(message.tabId);
+      const notice = (await chrome.storage.session.get(key))[key] ?? null;
+      await chrome.storage.session.remove(key);
+      return notice;
+    }
+    case 'dataChanged':
+      await refreshAllTabs();
+      return { ok: true };
+    default:
+      throw new Error(`unknown message: ${message?.type}`);
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  handleMessage(message).then(
+    (value) => sendResponse({ ok: true, value }),
+    (e) => sendResponse({ ok: false, error: String(e?.message ?? e), name: e?.name }),
+  );
+  return true;
+});
+
+chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
+  if (changeInfo.status === 'loading' || changeInfo.url) await recordLoad(tabId, tab.url);
+  if (changeInfo.status || changeInfo.url) await refreshTab(tabId);
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  refreshSeq.delete(tabId);
+  chrome.storage.session.remove([loadKey(tabId), noticeKey(tabId)]);
+});
+
+chrome.commands.onCommand.addListener(onCommand);
+chrome.contextMenus.onClicked.addListener(onMenuClicked);
+
+chrome.runtime.onInstalled.addListener(async () => {
+  await chrome.contextMenus.removeAll();
+  chrome.contextMenus.create({ id: MENU_REGISTER, title: 'このページを pagemark に登録', contexts: ['page'] });
+  chrome.contextMenus.create({ id: MENU_OPEN_LIST, title: 'pagemark の一覧を開く', contexts: ['action'] });
+  await refreshAllTabs();
+});
+
+chrome.runtime.onStartup.addListener(refreshAllTabs);
+
+// E2E テストからショートカットとコンテキストメニューの処理を呼ぶための入口。ブラウザ UI のキー操作やメニューは自動化できない。
+globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab };
