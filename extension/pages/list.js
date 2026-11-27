@@ -1,0 +1,788 @@
+import { PagemarkDb } from '../lib/db.js';
+import { childrenMap, flattenTree, canMoveFolder } from '../lib/folder-tree.js';
+import { hostnameOf } from '../lib/url.js';
+import { formatDateTime } from '../lib/badge.js';
+import { checkLink, isFresh, linkStatusLabel } from '../lib/link-status.js';
+import { LinkCheckQueue } from '../lib/link-queue.js';
+import { VirtualGrid } from '../lib/virtual-grid.js';
+import { notifyDataChanged } from '../lib/messaging.js';
+import { setupTransfer } from './transfer-ui.js';
+
+const ALL = '__all';
+const ROOT = '__root';
+const DRAG_FOLDER = 'application/x-pagemark-folder';
+const DRAG_BOOKMARK = 'application/x-pagemark-bookmark';
+const THUMB_CACHE_LIMIT = 400;
+const EXPANDED_KEY = 'pagemark.expanded';
+
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  db: null,
+  folders: [],
+  bookmarks: new Map(),
+  links: new Map(),
+  pending: new Set(),
+  selected: ALL,
+  favOnly: false,
+  query: '',
+  searchIds: null,
+  view: [],
+  expanded: loadExpanded(),
+};
+
+let dragging = null;
+
+function loadExpanded() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(EXPANDED_KEY) ?? '[]'));
+  } catch {
+    return new Set();
+  }
+}
+
+function saveExpanded() {
+  try {
+    localStorage.setItem(EXPANDED_KEY, JSON.stringify([...state.expanded]));
+  } catch {
+    // 保存できない環境（プライベートウィンドウなど）では開閉状態を覚えないだけでよい。
+  }
+}
+
+function faviconUrl(pageUrl, size = 32) {
+  const url = new URL(chrome.runtime.getURL('/_favicon/'));
+  url.searchParams.set('pageUrl', pageUrl);
+  url.searchParams.set('size', String(size));
+  return url.href;
+}
+
+function setStatus(text) {
+  $('status').textContent = text;
+}
+
+// ---- thumbnails ----
+
+const thumbCache = new Map();
+const thumbLoading = new Map();
+
+async function thumbUrlFor(id) {
+  if (thumbCache.has(id)) {
+    const url = thumbCache.get(id);
+    thumbCache.delete(id);
+    thumbCache.set(id, url);
+    return url;
+  }
+  if (!thumbLoading.has(id)) {
+    thumbLoading.set(
+      id,
+      state.db
+        .getThumb(id)
+        .then((thumb) => {
+          const url = thumb?.blob ? URL.createObjectURL(thumb.blob) : null;
+          thumbCache.set(id, url);
+          evictThumbs();
+          return url;
+        })
+        .finally(() => thumbLoading.delete(id)),
+    );
+  }
+  return thumbLoading.get(id);
+}
+
+function evictThumbs() {
+  if (thumbCache.size <= THUMB_CACHE_LIMIT) return;
+  for (const [id, url] of thumbCache) {
+    if (thumbCache.size <= THUMB_CACHE_LIMIT) break;
+    if (grid.nodes.has(id)) continue;
+    if (url) URL.revokeObjectURL(url);
+    thumbCache.delete(id);
+  }
+}
+
+function dropThumb(id) {
+  const url = thumbCache.get(id);
+  if (url) URL.revokeObjectURL(url);
+  thumbCache.delete(id);
+}
+
+// ---- cards ----
+
+function createCard(item) {
+  const card = document.createElement('article');
+  card.className = 'card';
+  card.dataset.id = item.id;
+  card.draggable = true;
+
+  const thumb = document.createElement('a');
+  thumb.className = 'thumb';
+  thumb.target = '_blank';
+  thumb.rel = 'noopener noreferrer';
+  thumb.draggable = false;
+  const img = document.createElement('img');
+  img.alt = '';
+  img.draggable = false;
+  thumb.append(img);
+
+  const body = document.createElement('div');
+  body.className = 'body';
+  const title = document.createElement('a');
+  title.className = 'title';
+  title.target = '_blank';
+  title.rel = 'noopener noreferrer';
+  title.draggable = false;
+  const site = document.createElement('div');
+  site.className = 'site';
+  const siteIcon = document.createElement('img');
+  siteIcon.width = 16;
+  siteIcon.height = 16;
+  siteIcon.alt = '';
+  const siteName = document.createElement('span');
+  site.append(siteIcon, siteName);
+  const meta = document.createElement('div');
+  meta.className = 'meta';
+  const time = document.createElement('time');
+  const link = document.createElement('span');
+  link.className = 'link-status';
+  meta.append(time, link);
+  body.append(title, site, meta);
+
+  const tools = document.createElement('div');
+  tools.className = 'tools';
+  const star = document.createElement('button');
+  star.type = 'button';
+  star.className = 'star-toggle';
+  star.title = 'お気に入り';
+  star.textContent = '★';
+  star.dataset.action = 'star';
+  const edit = document.createElement('button');
+  edit.type = 'button';
+  edit.title = '編集';
+  edit.textContent = '⋯';
+  edit.dataset.action = 'edit';
+  tools.append(star, edit);
+
+  card.append(thumb, body, tools);
+  return card;
+}
+
+function updateCard(card, item) {
+  const bm = state.bookmarks.get(item.id);
+  if (!bm) return;
+  const [thumbLink, body, tools] = card.children;
+  thumbLink.href = bm.url;
+  const title = body.querySelector('.title');
+  title.href = bm.url;
+  title.textContent = bm.title;
+  title.title = bm.title;
+  const [siteIcon, siteName] = body.querySelector('.site').children;
+  if (siteIcon.dataset.url !== bm.url) {
+    siteIcon.src = faviconUrl(bm.url, 16);
+    siteIcon.dataset.url = bm.url;
+  }
+  siteName.textContent = bm.siteName || hostnameOf(bm.url);
+  const time = body.querySelector('time');
+  time.dateTime = new Date(bm.createdAt).toISOString();
+  time.textContent = `登録 ${formatDateTime(bm.createdAt).slice(0, 10)}`;
+  const label = linkStatusLabel(state.pending.has(bm.id) ? { state: 'pending' } : state.links.get(bm.id));
+  const chip = body.querySelector('.link-status');
+  chip.className = `link-status ${label.cls}`;
+  chip.textContent = label.text;
+  chip.title = label.title;
+  card.dataset.link = label.cls;
+  const star = tools.querySelector('[data-action="star"]');
+  star.setAttribute('aria-pressed', String(bm.favorite));
+
+  const img = thumbLink.querySelector('img');
+  if (card.dataset.thumbFor !== `${bm.id}:${bm.thumbKind}`) {
+    card.dataset.thumbFor = `${bm.id}:${bm.thumbKind}`;
+    img.removeAttribute('src');
+    img.className = '';
+    thumbUrlFor(bm.id).then((url) => {
+      if (card.dataset.id !== bm.id) return;
+      if (url) {
+        img.className = bm.thumbKind === 'favicon' ? 'icon' : 'cover';
+        img.src = url;
+      } else {
+        img.className = 'icon';
+        img.src = faviconUrl(bm.url, 64);
+      }
+    });
+  }
+}
+
+const grid = new VirtualGrid($('grid'), {
+  createCard,
+  updateCard,
+  onRemove: () => {},
+  onVisible: (visible) => scheduleLinkChecks(visible),
+});
+
+// ---- link checks ----
+
+const linkQueue = new LinkCheckQueue({
+  check: (item) => checkLink(item.url),
+  onStart: (item) => {
+    state.pending.add(item.id);
+    grid.refresh(item.id);
+  },
+  onResult: async (item, result) => {
+    state.pending.delete(item.id);
+    if (result) {
+      const saved = await state.db.putLinkCheck(item.id, result);
+      if (saved) state.links.set(item.id, saved);
+    }
+    grid.refresh(item.id);
+  },
+});
+
+function needsCheck(id) {
+  return state.bookmarks.has(id) && !isFresh(state.links.get(id));
+}
+
+function scheduleLinkChecks(visible) {
+  const items = visible.filter((it) => needsCheck(it.id)).map((it) => ({ id: it.id, url: state.bookmarks.get(it.id).url }));
+  if (items.length > 0) linkQueue.prioritize(items);
+}
+
+function enqueueRemainingChecks() {
+  linkQueue.enqueue(
+    state.view.filter((it) => needsCheck(it.id)).map((it) => ({ id: it.id, url: state.bookmarks.get(it.id).url })),
+  );
+}
+
+// ---- view ----
+
+function computeView() {
+  let list;
+  if (state.searchIds) {
+    list = state.searchIds.map((id) => state.bookmarks.get(id)).filter(Boolean);
+  } else {
+    list = [...state.bookmarks.values()];
+    if (state.selected === ROOT) list = list.filter((b) => b.folderId === null);
+    else if (state.selected !== ALL) list = list.filter((b) => b.folderId === state.selected);
+    list.sort((a, b) => b.createdAt - a.createdAt);
+  }
+  if (state.favOnly) list = list.filter((b) => b.favorite);
+  return list.map((b) => ({ id: b.id }));
+}
+
+function renderView({ resetScroll = false } = {}) {
+  state.view = computeView();
+  grid.setItems(state.view, { resetScroll });
+  const empty = $('empty');
+  empty.hidden = state.view.length > 0;
+  if (state.view.length === 0) {
+    empty.textContent = state.searchIds
+      ? '検索に一致するブックマークはありません'
+      : state.favOnly
+        ? 'お気に入りはまだありません'
+        : 'ブックマークはまだありません';
+  }
+  const where = state.searchIds ? '全フォルダから検索' : '';
+  setStatus(`${state.view.length.toLocaleString()} 件${where ? `（${where}）` : ''}`);
+  enqueueRemainingChecks();
+}
+
+// ---- folder tree ----
+
+function folderCounts() {
+  const counts = new Map();
+  for (const b of state.bookmarks.values()) {
+    const key = b.folderId ?? ROOT;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function treeRow({ id, name, count, depth = 0, hasChildren = false, folder = null }) {
+  const li = document.createElement('li');
+  li.role = 'none';
+  const row = document.createElement('div');
+  row.className = 'node-row';
+  row.role = 'treeitem';
+  row.tabIndex = 0;
+  row.dataset.id = id;
+  row.setAttribute('aria-selected', String(state.selected === id));
+  if (folder) {
+    row.draggable = true;
+    row.setAttribute('aria-expanded', String(state.expanded.has(id)));
+  }
+  const twisty = document.createElement('span');
+  twisty.className = 'twisty';
+  twisty.dataset.action = 'toggle';
+  twisty.textContent = hasChildren ? (state.expanded.has(id) ? '▼' : '▶') : '';
+  const label = document.createElement('span');
+  label.className = 'name';
+  label.textContent = name;
+  const c = document.createElement('span');
+  c.className = 'count';
+  c.textContent = count ? String(count) : '';
+  row.append(twisty, label, c);
+  if (folder) {
+    const actions = document.createElement('span');
+    actions.className = 'node-actions';
+    for (const [action, text, title] of [
+      ['add', '＋', 'サブフォルダを作る'],
+      ['rename', '✎', '名前を変える'],
+      ['delete', '🗑', '削除'],
+    ]) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.action = action;
+      b.textContent = text;
+      b.title = title;
+      b.setAttribute('aria-label', `${folder.name}: ${title}`);
+      actions.append(b);
+    }
+    row.append(actions);
+  }
+  li.append(row);
+  return li;
+}
+
+function renderTree() {
+  const tree = $('tree');
+  const counts = folderCounts();
+  const children = childrenMap(state.folders);
+  tree.replaceChildren(
+    treeRow({ id: ALL, name: 'すべて', count: state.bookmarks.size }),
+    treeRow({ id: ROOT, name: 'フォルダなし', count: counts.get(ROOT) ?? 0 }),
+  );
+  const sep = document.createElement('li');
+  sep.className = 'tree-sep';
+  sep.role = 'separator';
+  tree.append(sep);
+  const build = (parentId, container, depth) => {
+    for (const folder of children.get(parentId) ?? []) {
+      const kids = children.get(folder.id) ?? [];
+      const li = treeRow({ id: folder.id, name: folder.name, count: counts.get(folder.id) ?? 0, depth, hasChildren: kids.length > 0, folder });
+      if (kids.length > 0 && state.expanded.has(folder.id)) {
+        const ul = document.createElement('ul');
+        ul.role = 'group';
+        build(folder.id, ul, depth + 1);
+        li.append(ul);
+      }
+      container.append(li);
+    }
+  };
+  build(null, tree, 0);
+}
+
+function select(id) {
+  state.selected = id;
+  if (state.query) {
+    $('search').value = '';
+    state.query = '';
+    state.searchIds = null;
+  }
+  renderTree();
+  renderView({ resetScroll: true });
+}
+
+function expandTo(folderId) {
+  const byId = new Map(state.folders.map((f) => [f.id, f]));
+  let cur = byId.get(folderId);
+  while (cur?.parentId) {
+    state.expanded.add(cur.parentId);
+    cur = byId.get(cur.parentId);
+  }
+  saveExpanded();
+}
+
+async function reloadData() {
+  const [folders, bookmarks, links] = await Promise.all([
+    state.db.listFolders(),
+    state.db.listBookmarks(),
+    state.db.listLinkChecks(),
+  ]);
+  state.folders = folders;
+  const previous = state.bookmarks;
+  state.bookmarks = new Map(bookmarks.map((b) => [b.id, b]));
+  for (const [id, old] of previous) {
+    const now = state.bookmarks.get(id);
+    if (!now || now.thumbKind !== old.thumbKind) dropThumb(id);
+  }
+  state.links = new Map(links.map((l) => [l.id, l]));
+  if (state.selected !== ALL && state.selected !== ROOT && !folders.some((f) => f.id === state.selected)) {
+    state.selected = ALL;
+  }
+  if (state.query) await runSearch(state.query);
+  renderTree();
+  renderView();
+  grid.refreshAll();
+}
+
+async function afterMutation() {
+  await reloadData();
+  await notifyDataChanged();
+}
+
+// ---- dialogs ----
+
+function confirmDialog(title, message, okLabel = '削除する') {
+  const dialog = $('confirm-dialog');
+  $('confirm-title').textContent = title;
+  $('confirm-message').textContent = message;
+  $('confirm-ok').textContent = okLabel;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise((resolve) => {
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'ok'), { once: true });
+  });
+}
+
+function promptFolderName(title, initial = '') {
+  const dialog = $('folder-dialog');
+  $('folder-dialog-title').textContent = title;
+  $('folder-name').value = initial;
+  dialog.returnValue = '';
+  dialog.showModal();
+  $('folder-name').select();
+  return new Promise((resolve) => {
+    dialog.addEventListener(
+      'close',
+      () => resolve(dialog.returnValue === 'ok' ? $('folder-name').value.trim() || null : null),
+      { once: true },
+    );
+  });
+}
+$('folder-cancel').addEventListener('click', () => $('folder-dialog').close('cancel'));
+
+function fillFolderSelect(select, selectedId) {
+  select.replaceChildren(new Option('（フォルダなし）', ''));
+  for (const { folder, depth } of flattenTree(state.folders)) {
+    select.append(new Option(`${'　'.repeat(depth)}${folder.name}`, folder.id));
+  }
+  select.value = selectedId ?? '';
+}
+
+const editState = { id: null, favorite: false };
+
+function renderEditLink(id) {
+  const label = linkStatusLabel(state.pending.has(id) ? { state: 'pending' } : state.links.get(id));
+  const el = $('edit-link');
+  el.className = `link-status ${label.cls}`;
+  el.textContent = label.text;
+  el.title = label.title;
+}
+
+function openEdit(id) {
+  const bm = state.bookmarks.get(id);
+  if (!bm) return;
+  editState.id = id;
+  editState.favorite = bm.favorite;
+  $('edit-url').href = bm.url;
+  $('edit-url').textContent = bm.url;
+  $('edit-title').value = bm.title;
+  fillFolderSelect($('edit-folder'), bm.folderId);
+  $('edit-favorite').setAttribute('aria-pressed', String(bm.favorite));
+  $('edit-meta').textContent = `登録 ${formatDateTime(bm.createdAt)}`;
+  renderEditLink(id);
+  $('edit-dialog').returnValue = '';
+  $('edit-dialog').showModal();
+}
+
+$('edit-favorite').addEventListener('click', () => {
+  editState.favorite = !editState.favorite;
+  $('edit-favorite').setAttribute('aria-pressed', String(editState.favorite));
+});
+$('edit-cancel').addEventListener('click', () => $('edit-dialog').close('cancel'));
+$('edit-recheck').addEventListener('click', async () => {
+  const bm = state.bookmarks.get(editState.id);
+  if (!bm) return;
+  linkQueue.forget(bm.id);
+  linkQueue.prioritize([{ id: bm.id, url: bm.url }]);
+  renderEditLink(bm.id);
+  await linkQueue.whenIdle();
+  if (editState.id === bm.id) renderEditLink(bm.id);
+});
+$('edit-delete').addEventListener('click', async () => {
+  const bm = state.bookmarks.get(editState.id);
+  if (!bm) return;
+  $('edit-dialog').close('cancel');
+  if (!(await confirmDialog('ブックマークを削除', `「${bm.title}」を削除します。元に戻せません。`))) return;
+  await state.db.deleteBookmark(bm.id);
+  dropThumb(bm.id);
+  await afterMutation();
+});
+$('edit-dialog').addEventListener('close', async () => {
+  if ($('edit-dialog').returnValue !== 'save' || !editState.id) return;
+  try {
+    await state.db.updateBookmark(editState.id, {
+      title: $('edit-title').value,
+      folderId: $('edit-folder').value || null,
+      favorite: editState.favorite,
+    });
+    await afterMutation();
+  } catch (e) {
+    setStatus(`保存できませんでした: ${e.message}`);
+  }
+});
+
+// ---- folder actions ----
+
+async function createFolder(parentId) {
+  const name = await promptFolderName(parentId ? 'サブフォルダを作る' : 'フォルダを作る');
+  if (!name) return;
+  const folder = await state.db.createFolder({ name, parentId });
+  if (parentId) {
+    state.expanded.add(parentId);
+    saveExpanded();
+  }
+  await afterMutation();
+  select(folder.id);
+}
+
+async function renameFolder(id) {
+  const folder = state.folders.find((f) => f.id === id);
+  if (!folder) return;
+  const name = await promptFolderName('名前を変える', folder.name);
+  if (!name || name === folder.name) return;
+  await state.db.renameFolder(id, name);
+  await afterMutation();
+}
+
+async function deleteFolder(id) {
+  const folder = state.folders.find((f) => f.id === id);
+  if (!folder) return;
+  const stats = await state.db.folderStats(id);
+  const parts = [];
+  if (stats.subfolderCount > 0) parts.push(`サブフォルダ ${stats.subfolderCount} 個`);
+  parts.push(`ブックマーク ${stats.bookmarkCount} 件`);
+  const ok = await confirmDialog(
+    'フォルダを削除',
+    `フォルダ「${folder.name}」を削除します。中の${parts.join('と')}も一緒に削除され、元に戻せません。`,
+  );
+  if (!ok) return;
+  const result = await state.db.deleteFolder(id);
+  for (const bid of result.bookmarkIds) dropThumb(bid);
+  if (result.folderIds.includes(state.selected)) state.selected = ALL;
+  await afterMutation();
+}
+
+async function moveFolder(id, parentId) {
+  if (!canMoveFolder(state.folders, id, parentId)) return;
+  const folder = state.folders.find((f) => f.id === id);
+  if ((folder?.parentId ?? null) === parentId) return;
+  await state.db.moveFolder(id, parentId);
+  if (parentId) state.expanded.add(parentId);
+  saveExpanded();
+  await afterMutation();
+}
+
+async function moveBookmark(id, folderId) {
+  const bm = state.bookmarks.get(id);
+  if (!bm || bm.folderId === folderId) return;
+  await state.db.updateBookmark(id, { folderId });
+  await afterMutation();
+}
+
+async function toggleFavorite(id) {
+  const bm = state.bookmarks.get(id);
+  if (!bm) return;
+  const updated = await state.db.updateBookmark(id, { favorite: !bm.favorite });
+  state.bookmarks.set(id, updated);
+  if (state.favOnly) renderView();
+  else grid.refresh(id);
+  await notifyDataChanged();
+}
+
+// ---- events: tree ----
+
+$('tree').addEventListener('click', async (event) => {
+  const row = event.target.closest('.node-row');
+  if (!row) return;
+  const id = row.dataset.id;
+  const action = event.target.closest('[data-action]')?.dataset.action;
+  try {
+    if (action === 'toggle' && event.target.textContent) {
+      if (state.expanded.has(id)) state.expanded.delete(id);
+      else state.expanded.add(id);
+      saveExpanded();
+      renderTree();
+    } else if (action === 'add') await createFolder(id);
+    else if (action === 'rename') await renameFolder(id);
+    else if (action === 'delete') await deleteFolder(id);
+    else select(id);
+  } catch (e) {
+    setStatus(`操作できませんでした: ${e.message}`);
+  }
+});
+
+$('tree').addEventListener('keydown', (event) => {
+  const row = event.target.closest('.node-row');
+  if (row && (event.key === 'Enter' || event.key === ' ') && event.target === row) {
+    event.preventDefault();
+    select(row.dataset.id);
+  }
+});
+
+$('tree').addEventListener('dragstart', (event) => {
+  const row = event.target.closest('.node-row[draggable="true"]');
+  if (!row) return;
+  dragging = { type: 'folder', id: row.dataset.id };
+  event.dataTransfer.setData(DRAG_FOLDER, row.dataset.id);
+  event.dataTransfer.effectAllowed = 'move';
+});
+
+function dropTargetId(row) {
+  const id = row?.dataset.id;
+  if (!id || id === ALL) return undefined;
+  return id === ROOT ? null : id;
+}
+
+function canDrop(row) {
+  if (!dragging) return false;
+  const target = dropTargetId(row);
+  if (target === undefined) return false;
+  if (dragging.type === 'folder') return canMoveFolder(state.folders, dragging.id, target);
+  return true;
+}
+
+$('tree').addEventListener('dragover', (event) => {
+  const row = event.target.closest('.node-row');
+  if (!canDrop(row)) return;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  for (const el of $('tree').querySelectorAll('.drop-target')) if (el !== row) el.classList.remove('drop-target');
+  row.classList.add('drop-target');
+});
+
+$('tree').addEventListener('dragleave', (event) => {
+  const row = event.target.closest('.node-row');
+  if (row && !row.contains(event.relatedTarget)) row.classList.remove('drop-target');
+});
+
+$('tree').addEventListener('drop', async (event) => {
+  const row = event.target.closest('.node-row');
+  row?.classList.remove('drop-target');
+  if (!canDrop(row)) return;
+  event.preventDefault();
+  const target = dropTargetId(row);
+  const current = dragging;
+  dragging = null;
+  try {
+    if (current.type === 'folder') await moveFolder(current.id, target);
+    else await moveBookmark(current.id, target);
+  } catch (e) {
+    setStatus(`移動できませんでした: ${e.message}`);
+  }
+});
+
+document.addEventListener('dragend', () => {
+  dragging = null;
+  for (const el of document.querySelectorAll('.drop-target, .dragging')) el.classList.remove('drop-target', 'dragging');
+});
+
+// ---- events: grid ----
+
+$('grid').addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const id = button.closest('.card')?.dataset.id;
+  if (!id) return;
+  if (button.dataset.action === 'star') await toggleFavorite(id);
+  else if (button.dataset.action === 'edit') openEdit(id);
+});
+
+$('grid').addEventListener('dragstart', (event) => {
+  const card = event.target.closest('.card');
+  if (!card) return;
+  dragging = { type: 'bookmark', id: card.dataset.id };
+  card.classList.add('dragging');
+  event.dataTransfer.setData(DRAG_BOOKMARK, card.dataset.id);
+  const bm = state.bookmarks.get(card.dataset.id);
+  if (bm) event.dataTransfer.setData('text/uri-list', bm.url);
+  event.dataTransfer.effectAllowed = 'move';
+});
+
+// ---- header ----
+
+$('new-folder').addEventListener('click', () => {
+  const parent = state.selected !== ALL && state.selected !== ROOT ? state.selected : null;
+  createFolder(parent).catch((e) => setStatus(`作成できませんでした: ${e.message}`));
+});
+
+$('fav-filter').addEventListener('click', () => {
+  state.favOnly = !state.favOnly;
+  $('fav-filter').setAttribute('aria-pressed', String(state.favOnly));
+  renderView({ resetScroll: true });
+});
+
+// ---- search ----
+
+const worker = new Worker(new URL('./search-worker.js', import.meta.url), { type: 'module' });
+let searchSeq = 0;
+const searchWaiters = new Map();
+worker.onmessage = (event) => {
+  const { requestId } = event.data;
+  searchWaiters.get(requestId)?.(event.data);
+  searchWaiters.delete(requestId);
+};
+
+function runSearch(query) {
+  const requestId = ++searchSeq;
+  return new Promise((resolve) => {
+    searchWaiters.set(requestId, (data) => {
+      // 入力が続いている間の古い結果で画面を書き換えない。
+      if (requestId !== searchSeq) return resolve(false);
+      if (data.error) {
+        setStatus(`検索できませんでした: ${data.error}`);
+        return resolve(false);
+      }
+      state.searchIds = data.ids;
+      state.lastSearchMs = data.elapsedMs;
+      return resolve(true);
+    });
+    worker.postMessage({ requestId, query });
+  });
+}
+
+let searchTimer = 0;
+$('search').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(async () => {
+    const query = $('search').value.trim();
+    state.query = query;
+    if (!query) {
+      searchSeq++;
+      state.searchIds = null;
+      renderView({ resetScroll: true });
+      return;
+    }
+    setStatus('検索中…');
+    if (await runSearch(query)) {
+      renderView({ resetScroll: true });
+      document.body.dataset.searchMs = String(Math.round(state.lastSearchMs ?? 0));
+    }
+  }, 150);
+});
+
+// ---- boot ----
+
+chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type === 'dataChanged') scheduleReload();
+});
+
+let reloadTimer = 0;
+function scheduleReload() {
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(() => reloadData().catch((e) => setStatus(e.message)), 100);
+}
+
+async function boot() {
+  state.db = await PagemarkDb.open();
+  await reloadData();
+  setupTransfer({ db: state.db, setStatus, confirmDialog, afterMutation });
+  const editId = new URLSearchParams(location.hash.slice(1)).get('edit');
+  if (editId && state.bookmarks.has(editId)) {
+    const bm = state.bookmarks.get(editId);
+    if (bm.folderId) expandTo(bm.folderId);
+    openEdit(editId);
+  }
+  document.body.dataset.ready = 'true';
+}
+
+boot().catch((e) => setStatus(`読み込めませんでした: ${e.message}`));
+
+window.pagemarkList = { state, grid, linkQueue, reloadData };

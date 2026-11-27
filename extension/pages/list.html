@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pagemark</title>
+  <link rel="icon" href="../icons/saved-32.png">
+  <link rel="stylesheet" href="../styles/base.css">
+  <link rel="stylesheet" href="list.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>pagemark</h1>
+    <input id="search" type="search" placeholder="タイトル・URL・本文を検索" autocomplete="off" aria-label="検索">
+    <button type="button" id="fav-filter" class="fav-filter" aria-pressed="false">★ お気に入りだけ</button>
+    <span id="status" class="status" aria-live="polite"></span>
+    <span class="spacer"></span>
+    <button type="button" id="export">書き出し</button>
+    <button type="button" id="import">読み込み</button>
+    <input type="file" id="import-file" accept="application/json,.json" hidden>
+  </header>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-actions">
+        <button type="button" id="new-folder">＋ フォルダ</button>
+      </div>
+      <ul id="tree" class="tree" role="tree" aria-label="フォルダ"></ul>
+    </aside>
+    <main id="grid" class="grid" aria-label="ブックマーク">
+      <p id="empty" class="empty" hidden></p>
+    </main>
+  </div>
+
+  <dialog id="edit-dialog" class="dialog">
+    <form method="dialog" id="edit-form">
+      <h2>ブックマークを編集</h2>
+      <a id="edit-url" class="edit-url" target="_blank" rel="noopener noreferrer"></a>
+      <label>タイトル<input id="edit-title" type="text" required></label>
+      <label>フォルダ<select id="edit-folder"></select></label>
+      <div class="row">
+        <button type="button" id="edit-favorite" class="star-toggle" aria-pressed="false" title="お気に入り">★</button>
+        <span id="edit-meta" class="muted"></span>
+      </div>
+      <div class="row">
+        <span id="edit-link" class="link-status unknown"></span>
+        <button type="button" id="edit-recheck">リンクを今すぐ確認</button>
+      </div>
+      <div class="row actions">
+        <button type="button" id="edit-delete" class="danger">削除</button>
+        <span class="spacer"></span>
+        <button type="button" id="edit-cancel">キャンセル</button>
+        <button type="submit" class="primary" value="save">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="folder-dialog" class="dialog">
+    <form method="dialog" id="folder-form">
+      <h2 id="folder-dialog-title">フォルダ</h2>
+      <label>名前<input id="folder-name" type="text" required></label>
+      <div class="row actions">
+        <span class="spacer"></span>
+        <button type="button" id="folder-cancel">キャンセル</button>
+        <button type="submit" class="primary" value="ok">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="confirm-dialog" class="dialog">
+    <form method="dialog">
+      <h2 id="confirm-title">確認</h2>
+      <p id="confirm-message"></p>
+      <div class="row actions">
+        <span class="spacer"></span>
+        <button type="submit" value="cancel">キャンセル</button>
+        <button type="submit" value="ok" id="confirm-ok" class="primary danger-fill">削除する</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="import-dialog" class="dialog">
+    <form method="dialog">
+      <h2>読み込み</h2>
+      <p id="import-summary"></p>
+      <fieldset class="import-mode">
+        <label class="inline"><input type="radio" name="import-mode" value="add" checked> 追加（同じページは今のものを残す）</label>
+        <label class="inline"><input type="radio" name="import-mode" value="replace"> 置き換え（今のデータをすべて消す）</label>
+      </fieldset>
+      <div class="row actions">
+        <span class="spacer"></span>
+        <button type="submit" value="cancel">キャンセル</button>
+        <button type="submit" value="ok" class="primary">読み込む</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="list.js"></script>
+</body>
+</html>

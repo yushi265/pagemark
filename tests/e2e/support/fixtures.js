@@ -89,3 +89,43 @@ export async function thumbInfo(extPage, bookmarkId) {
 export function closeTo(actual, expected, tolerance = 24) {
   return actual.every((v, i) => Math.abs(v - expected[i]) <= tolerance);
 }
+
+// 一覧ページ用のダミーデータを拡張の DB へ直接入れる。サムネイルは色付きの WebP を生成する。
+export async function seedBookmarks(extPage, { folders = [], bookmarks = [] }) {
+  return extPage.evaluate(async ({ folders, bookmarks }) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const folderIds = {};
+    for (const f of folders) {
+      const created = await db.createFolder({ name: f.name, parentId: f.parent ? folderIds[f.parent] : null });
+      folderIds[f.name] = created.id;
+    }
+    const ids = {};
+    for (const b of bookmarks) {
+      let thumb = null;
+      if (b.color) {
+        const c = new OffscreenCanvas(480, 270);
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = b.color;
+        ctx.fillRect(0, 0, 480, 270);
+        thumb = { blob: await c.convertToBlob({ type: 'image/webp' }), kind: 'og-image', width: 480, height: 270 };
+      }
+      const rec = await db.addBookmark(
+        { url: b.url, title: b.title, folderId: b.folder ? folderIds[b.folder] : null, favorite: b.favorite, createdAt: b.createdAt },
+        { text: b.text ?? '', thumb },
+      );
+      ids[b.title] = rec.id;
+      if (b.linkCheck) await db.putLinkCheck(rec.id, b.linkCheck);
+    }
+    db.close();
+    return { folderIds, ids };
+  }, { folders, bookmarks });
+}
+
+export async function openList(context, extensionId, hash = '') {
+  const page = await context.newPage();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(`chrome-extension://${extensionId}/pages/list.html${hash}`);
+  await page.waitForSelector('body[data-ready="true"]');
+  return page;
+}

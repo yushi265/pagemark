@@ -1,0 +1,101 @@
+import 'fake-indexeddb/auto';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { PagemarkDb, ValidationError } from '../../extension/lib/db.js';
+import { exportData, parseExport, importData } from '../../extension/lib/transfer.js';
+import { searchBookmarks } from '../../extension/lib/search.js';
+
+let n = 0;
+let src;
+let dst;
+beforeEach(async () => {
+  src = await PagemarkDb.open(`transfer-src-${++n}`);
+  dst = await PagemarkDb.open(`transfer-dst-${n}`);
+});
+afterEach(() => {
+  src.close();
+  dst.close();
+});
+
+async function seed(db) {
+  const parent = await db.createFolder({ name: '親' });
+  const child = await db.createFolder({ name: '子', parentId: parent.id });
+  const bytes = new Uint8Array(3000).map((_, i) => i % 251);
+  const a = await db.addBookmark(
+    { url: 'https://a.example/page?x=1', title: '富士山の記事', folderId: child.id, favorite: true, siteName: 'A' },
+    { text: '本文に浅間神社', thumb: { blob: new Blob([bytes], { type: 'image/webp' }), kind: 'og-image', width: 480, height: 270 } },
+  );
+  const b = await db.addBookmark({ url: 'https://b.example/', title: 'B' });
+  await db.putLinkCheck(a.id, { state: 'redirect', status: 200, location: 'https://c.example/', method: 'HEAD', checkedAt: 123 });
+  return { parent, child, a, b, bytes };
+}
+
+async function roundTrip() {
+  const { blob } = await exportData(src);
+  return parseExport(await blob.text());
+}
+
+describe('JSON 書き出し・読み込み', () => {
+  it('置き換えで往復するとフォルダ・ブックマーク・本文・サムネイル・リンク確認が元どおりになり、検索もできる', async () => {
+    const s = await seed(src);
+    await dst.addBookmark({ url: 'https://old.example/', title: '消える' });
+    const result = await importData(dst, await roundTrip(), 'replace');
+    expect(result.added).toBe(2);
+
+    expect((await dst.listFolders()).sort((x, y) => x.name.localeCompare(y.name))).toEqual(
+      [s.parent, s.child].sort((x, y) => x.name.localeCompare(y.name)),
+    );
+    const list = await dst.listBookmarks();
+    expect(list.map((x) => x.url).sort()).toEqual(['https://a.example/page?x=1', 'https://b.example/']);
+    const a = await dst.getBookmark(s.a.id);
+    expect(a).toEqual(s.a);
+    expect(await dst.getText(s.a.id)).toBe('本文に浅間神社');
+    const thumb = await dst.getThumb(s.a.id);
+    expect(thumb).toMatchObject({ kind: 'og-image', width: 480, height: 270 });
+    expect(new Uint8Array(await thumb.blob.arrayBuffer())).toEqual(s.bytes);
+    expect(thumb.blob.type).toBe('image/webp');
+    expect(await dst.getLinkCheck(s.a.id)).toMatchObject({ state: 'redirect', location: 'https://c.example/', checkedAt: 123 });
+    expect(await searchBookmarks(dst, '浅間神社')).toEqual([s.a.id]);
+  });
+
+  it('追加では既存を残し、同じページは飛ばす', async () => {
+    await seed(src);
+    const mine = await dst.addBookmark({ url: 'https://b.example/?ref=mine', title: '手元の B' });
+    const result = await importData(dst, await roundTrip(), 'add');
+    expect(result.added).toBe(1);
+    expect(result.skipped).toEqual(['https://b.example/']);
+    const list = await dst.listBookmarks();
+    expect(list).toHaveLength(2);
+    expect(list.find((x) => x.key === 'https://b.example/').id).toBe(mine.id);
+  });
+
+  it('同じファイルを 2 回追加しても重複しない', async () => {
+    await seed(src);
+    const parsed = await roundTrip();
+    await importData(dst, parsed, 'add');
+    const again = await importData(dst, parsed, 'add');
+    expect(again.added).toBe(0);
+    expect(await dst.listBookmarks()).toHaveLength(2);
+    expect(await dst.listFolders()).toHaveLength(2);
+  });
+
+  it('pagemark 以外のファイルや壊れた JSON は読まない', () => {
+    expect(() => parseExport('{')).toThrow(ValidationError);
+    expect(() => parseExport('{"format":"other"}')).toThrow(ValidationError);
+    expect(() => parseExport({ format: 'pagemark', version: 99, folders: [], bookmarks: [] })).toThrow(ValidationError);
+  });
+
+  it('URL が不正な項目だけ飛ばし、存在しないフォルダ参照はフォルダなしにする', () => {
+    const parsed = parseExport({
+      format: 'pagemark',
+      version: 1,
+      folders: [],
+      bookmarks: [
+        { url: 'javascript:alert(1)', title: 'x' },
+        { url: 'https://ok.example/', title: 'ok', folderId: 'missing' },
+      ],
+    });
+    expect(parsed.invalid).toEqual(['javascript:alert(1)']);
+    expect(parsed.entries).toHaveLength(1);
+    expect(parsed.entries[0].record.folderId).toBeNull();
+  });
+});

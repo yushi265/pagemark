@@ -1,0 +1,126 @@
+import { buildBookmarkRecord, ValidationError } from './db.js';
+import { truncateUtf8, MAX_TEXT_BYTES } from './search-index.js';
+
+export const EXPORT_FORMAT = 'pagemark';
+export const EXPORT_VERSION = 1;
+
+async function blobToBase64(blob) {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  let binary = '';
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
+  return btoa(binary);
+}
+
+function base64ToBlob(data, type) {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+// 数千件・サムネイル込みだと 1 つの巨大な文字列にすると重いので、件ごとの断片を Blob に連ねる。
+export async function exportData(db, { now = Date.now() } = {}) {
+  const folders = await db.listFolders();
+  const parts = [
+    `{"format":${JSON.stringify(EXPORT_FORMAT)},"version":${EXPORT_VERSION},"exportedAt":${JSON.stringify(new Date(now).toISOString())},`,
+    `"folders":${JSON.stringify(folders)},"bookmarks":[`,
+  ];
+  let count = 0;
+  for await (const { record, text, thumb, link } of db.iterateBookmarkEntries()) {
+    const item = {
+      ...record,
+      text,
+      thumbnail: thumb?.blob
+        ? { kind: thumb.kind, type: thumb.blob.type, width: thumb.width, height: thumb.height, data: await blobToBase64(thumb.blob) }
+        : null,
+      linkCheck: link ? { ...link, id: undefined } : null,
+    };
+    parts.push(`${count > 0 ? ',' : ''}${JSON.stringify(item)}`);
+    count += 1;
+  }
+  parts.push(']}');
+  return { blob: new Blob(parts, { type: 'application/json' }), count };
+}
+
+function str(v) {
+  return typeof v === 'string' ? v : '';
+}
+
+function num(v, fallback) {
+  return Number.isFinite(v) ? v : fallback;
+}
+
+export function parseExport(json) {
+  let data;
+  try {
+    data = typeof json === 'string' ? JSON.parse(json) : json;
+  } catch {
+    throw new ValidationError('JSON として読めません');
+  }
+  if (data?.format !== EXPORT_FORMAT) throw new ValidationError('pagemark の書き出しファイルではありません');
+  if (data.version !== EXPORT_VERSION) throw new ValidationError(`対応していない版です（version ${data.version}）`);
+  if (!Array.isArray(data.folders) || !Array.isArray(data.bookmarks)) throw new ValidationError('ファイルの中身が壊れています');
+
+  const folders = data.folders.map((f) => {
+    if (typeof f?.id !== 'string' || !str(f.name).trim()) throw new ValidationError('フォルダのデータが壊れています');
+    return { id: f.id, name: f.name.trim(), parentId: typeof f.parentId === 'string' ? f.parentId : null, createdAt: num(f.createdAt, Date.now()) };
+  });
+  const folderIds = new Set(folders.map((f) => f.id));
+  for (const f of folders) if (f.parentId && !folderIds.has(f.parentId)) f.parentId = null;
+
+  const entries = [];
+  const invalid = [];
+  for (const b of data.bookmarks) {
+    let record;
+    try {
+      record = buildBookmarkRecord({
+        id: typeof b?.id === 'string' ? b.id : undefined,
+        url: str(b?.url),
+        title: str(b?.title),
+        siteName: str(b?.siteName),
+        folderId: typeof b?.folderId === 'string' && folderIds.has(b.folderId) ? b.folderId : null,
+        favorite: b?.favorite === true,
+        createdAt: num(b?.createdAt, Date.now()),
+        updatedAt: num(b?.updatedAt, Date.now()),
+      }, { thumbKind: b?.thumbnail ? str(b.thumbnail.kind) || null : null });
+    } catch {
+      invalid.push(str(b?.url) || '(URL なし)');
+      continue;
+    }
+    let thumb = null;
+    if (b.thumbnail && typeof b.thumbnail.data === 'string') {
+      try {
+        thumb = {
+          blob: base64ToBlob(b.thumbnail.data, str(b.thumbnail.type) || 'image/webp'),
+          kind: record.thumbKind,
+          width: num(b.thumbnail.width, null),
+          height: num(b.thumbnail.height, null),
+        };
+      } catch {
+        record.thumbKind = null;
+      }
+    } else {
+      record.thumbKind = null;
+    }
+    const lc = b.linkCheck;
+    const link = lc && typeof lc.state === 'string' && Number.isFinite(lc.checkedAt)
+      ? { state: lc.state, status: num(lc.status, null), location: typeof lc.location === 'string' ? lc.location : null, method: str(lc.method), checkedAt: lc.checkedAt }
+      : null;
+    entries.push({ record, text: truncateUtf8(str(b.text), MAX_TEXT_BYTES), thumb, link });
+  }
+  return { folders, entries, invalid };
+}
+
+export async function importData(db, parsed, mode) {
+  if (mode !== 'add' && mode !== 'replace') throw new ValidationError('読み込み方法が不正です');
+  let { folders, entries } = parsed;
+  if (mode === 'add') {
+    // 既存と同じ ID のブックマークを上書きしないよう、追加では新しい ID を振る。フォルダは同じ ID なら既存を使う。
+    entries = entries.map((e) => ({ ...e, record: { ...e.record, id: crypto.randomUUID() } }));
+    const existing = new Set((await db.listFolders()).map((f) => f.id));
+    folders = folders.filter((f) => !existing.has(f.id));
+  }
+  const result = await db.importRecords({ folders, entries }, mode);
+  return { ...result, invalid: parsed.invalid ?? [] };
+}
