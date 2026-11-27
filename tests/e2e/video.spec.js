@@ -379,3 +379,23 @@ test('公開のページの動画を保存する間は、拡張から LAN 内へ
   }, `${server.origin}/status/301`);
   expect(result).toEqual({ direct: 'blocked', after: 'ok' });
 });
+
+test('保存前の確認に失敗しても、後ろに並んだ保存待ちはそのまま進む', async ({ sw, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  // 見つけた後で取れなくなった動画（署名付き URL の期限切れなど）と、取れる動画を順に並べる。
+  await extPage.evaluate(async (origin) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const bookmark = await db.addBookmark({ url: `${origin}/watch/mp4`, title: '動画' });
+    const add = (sourceUrl, kind, filename) =>
+      db.addVideo({ bookmarkId: bookmark.id, pageUrl: `${origin}/watch/mp4`, sourceUrl, kind, filename });
+    const gone = await add(`${origin}/media/plain/gone.m3u8`, 'hls', 'gone.mp4');
+    const clip = await add(`${origin}/media/plain/clip.mp4`, 'mp4', 'clip.mp4');
+    await db.idb.put('videos', { ...clip, createdAt: gone.createdAt + 1 });
+    db.close();
+  }, server.origin);
+  await sw.evaluate(() => globalThis.pagemark.videos.pump());
+  await expect
+    .poll(async () => Object.fromEntries((await videosInDb(extPage)).map((v) => [v.filename, v.status])), { timeout: 30_000 })
+    .toEqual({ 'gone.mp4': 'failed', 'clip.mp4': 'done' });
+});
