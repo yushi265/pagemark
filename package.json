@@ -5,13 +5,16 @@
   "scripts": {
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "icons": "node tools/gen-icons.mjs"
+    "icons": "node tools/gen-icons.mjs",
+    "video-demo": "node tools/video-demo.mjs",
+    "video-fixtures": "node tools/gen-video-fixtures.mjs"
   },
   "type": "module",
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "fake-indexeddb": "^6.2.8",
     "idb": "^8.0.4",
+    "mediabunny": "1.66.0",
     "vitest": "^5.1.2"
   },
   "private": true
