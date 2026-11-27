@@ -562,16 +562,24 @@ async function renameFolder(id) {
 async function deleteFolder(id) {
   const folder = state.folders.find((f) => f.id === id);
   if (!folder) return;
-  const stats = await state.db.folderStats(id);
-  const parts = [];
-  if (stats.subfolderCount > 0) parts.push(`サブフォルダ ${stats.subfolderCount} 個`);
-  parts.push(`ブックマーク ${stats.bookmarkCount} 件`);
-  const ok = await confirmDialog(
-    'フォルダを削除',
-    `フォルダ「${folder.name}」を削除します。中の${parts.join('と')}も一緒に削除され、元に戻せません。`,
-  );
-  if (!ok) return;
-  const result = await state.db.deleteFolder(id);
+  let result = null;
+  while (!result) {
+    const stats = await state.db.folderStats(id);
+    const parts = [];
+    if (stats.subfolderCount > 0) parts.push(`サブフォルダ ${stats.subfolderCount} 個`);
+    parts.push(`ブックマーク ${stats.bookmarkCount} 件`);
+    const ok = await confirmDialog(
+      'フォルダを削除',
+      `フォルダ「${folder.name}」を削除します。中の${parts.join('と')}も一緒に削除され、元に戻せません。`,
+    );
+    if (!ok) return;
+    try {
+      result = await state.db.deleteFolder(id, stats);
+    } catch (e) {
+      if (e.name !== 'ConcurrentChangeError') throw e;
+      setStatus(e.message);
+    }
+  }
   for (const bid of result.bookmarkIds) dropThumb(bid);
   if (result.folderIds.includes(state.selected)) state.selected = ALL;
   await afterMutation();
@@ -631,9 +639,18 @@ $('tree').addEventListener('click', async (event) => {
 
 $('tree').addEventListener('keydown', (event) => {
   const row = event.target.closest('.node-row');
-  if (row && (event.key === 'Enter' || event.key === ' ') && event.target === row) {
+  if (!row || event.target !== row) return;
+  const id = row.dataset.id;
+  if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
-    select(row.dataset.id);
+    select(id);
+  } else if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && row.hasAttribute('aria-expanded')) {
+    event.preventDefault();
+    if (event.key === 'ArrowRight') state.expanded.add(id);
+    else state.expanded.delete(id);
+    saveExpanded();
+    renderTree();
+    $('tree').querySelector(`.node-row[data-id="${CSS.escape(id)}"]`)?.focus();
   }
 });
 

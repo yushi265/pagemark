@@ -48,15 +48,15 @@ export async function searchBookmarks(db, query, { isCancelled = () => false } =
   const texts = tx.objectStore('texts');
   const hits = [];
   const check = async (id) => {
-      if (exact) {
-        const record = await bookmarks.get(id);
-        if (record) hits.push({ id, score: score(terms, record), createdAt: record.createdAt });
-        return;
-      }
-      const [record, text] = await Promise.all([bookmarks.get(id), texts.get(id)]);
-      if (!record || isCancelled()) return;
-      const hay = searchableText({ ...record, text: text?.text ?? '' });
-      if (terms.every((t) => hay.includes(t))) hits.push({ id, score: score(terms, record), createdAt: record.createdAt });
+    if (exact) {
+      const record = await bookmarks.get(id);
+      if (record) hits.push({ id, score: score(terms, record), createdAt: record.createdAt });
+      return;
+    }
+    const [record, text] = await Promise.all([bookmarks.get(id), texts.get(id)]);
+    if (!record || isCancelled()) return;
+    const hay = searchableText({ ...record, text: text?.text ?? '' });
+    if (terms.every((t) => hay.includes(t))) hits.push({ id, score: score(terms, record), createdAt: record.createdAt });
   };
   // 候補全件の本文読み取りを一度に発行すると、取り消された古い検索でも I/O とコピーが止まらないため小分けにする。
   const ids = [...candidates];

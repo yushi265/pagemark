@@ -18,8 +18,8 @@ export class DuplicateBookmarkError extends Error {
 }
 
 export class ConcurrentChangeError extends Error {
-  constructor() {
-    super('書き出し中にデータが変わりました。もう一度書き出してください');
+  constructor(message = '書き出し中にデータが変わりました。もう一度書き出してください') {
+    super(message);
     this.name = 'ConcurrentChangeError';
   }
 }
@@ -166,14 +166,22 @@ export class PagemarkDb {
     const folders = await tx.objectStore('folders').getAll();
     if (!folders.some((f) => f.id === id)) throw new NotFoundError('フォルダ');
     const ids = descendantIds(folders, id);
-    let bookmarkCount = 0;
+    const bookmarkIds = [];
     const byFolder = tx.objectStore('bookmarks').index('folderId');
-    for (const fid of ids) bookmarkCount += await byFolder.count(fid);
+    for (const fid of ids) bookmarkIds.push(...(await byFolder.getAllKeys(fid)));
     await tx.done;
-    return { folderCount: ids.length, subfolderCount: ids.length - 1, bookmarkCount };
+    return {
+      folderCount: ids.length,
+      subfolderCount: ids.length - 1,
+      bookmarkCount: bookmarkIds.length,
+      folderIds: ids,
+      bookmarkIds,
+    };
   }
 
-  async deleteFolder(id) {
+  // 確認ダイアログを出している間に別タブで中身が増えると、確認していないブックマークまで消してしまうため、
+  // expected（folderStats の結果）を渡されたら削除トランザクションの中で対象が同じかを照合する。
+  async deleteFolder(id, expected = null) {
     const tx = this.idb.transaction(ALL_STORES, 'readwrite');
     const folders = await tx.objectStore('folders').getAll();
     if (!folders.some((f) => f.id === id)) {
@@ -182,6 +190,15 @@ export class PagemarkDb {
     }
     const ids = descendantIds(folders, id);
     const byFolder = tx.objectStore('bookmarks').index('folderId');
+    if (expected) {
+      const current = [];
+      for (const fid of ids) current.push(...(await byFolder.getAllKeys(fid)));
+      const same = (a, b) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n');
+      if (!same(ids, expected.folderIds) || !same(current, expected.bookmarkIds)) {
+        abort(tx);
+        throw new ConcurrentChangeError('確認の後でフォルダの中身が変わりました。件数を確かめ直してください');
+      }
+    }
     const deletedBookmarkIds = [];
     for (const fid of ids) {
       for (const bid of await byFolder.getAllKeys(fid)) {

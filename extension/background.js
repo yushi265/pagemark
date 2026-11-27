@@ -114,13 +114,24 @@ async function flashBadge(tabId, text, color) {
   setTimeout(() => refreshTab(tabId), 1500);
 }
 
+// popup は「今アクティブなタブ」を対象に開くので、登録の間に別タブへ移っていたら別ページの画面を出してしまう。
+async function targetStillShowing(tab) {
+  try {
+    const now = await chrome.tabs.get(tab.id);
+    return now.active && normalizeUrl(now.url) === normalizeUrl(tab.url);
+  } catch {
+    return false;
+  }
+}
+
 async function openEditor(tab, result) {
   await chrome.storage.session.set({ [noticeKey(tab.id)]: { status: result.status, bookmarkId: result.bookmark.id, at: Date.now() } });
   try {
+    if (!(await targetStillShowing(tab))) throw new Error('target tab is no longer showing');
     await chrome.action.openPopup({ windowId: tab.windowId });
     return 'popup';
   } catch {
-    // ウィンドウが前面にないなどで popup を開けないとき。既存の編集は一覧ページで開く。
+    // 新規登録は保存済みでバッジにも出ているので、開けなくても一覧ページまで開いて作業を遮らない。
     if (result.status === 'exists') {
       await chrome.tabs.create({ url: chrome.runtime.getURL(`${LIST_PAGE}#edit=${result.bookmark.id}`), index: tab.index + 1 });
       return 'list';

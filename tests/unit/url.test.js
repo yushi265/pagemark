@@ -55,7 +55,7 @@ describe('historySearchText', () => {
 });
 
 describe('isPrivateHost', () => {
-  it.each(['localhost', '127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.1.1', '[::1]', 'fd00::1', 'printer.local'])(
+  it.each(['localhost', '127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.1.1', '[::1]', 'fd00::1', 'printer.local', 'printer.local.', 'localhost.'])(
     '%s はプライベート',
     (h) => expect(isPrivateHost(h)).toBe(true),
   );

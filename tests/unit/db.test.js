@@ -45,9 +45,10 @@ describe('フォルダ削除のカスケード', () => {
     const d = await add('https://d.example/');
     await db.putLinkCheck(a.id, { state: 'ok', status: 200, checkedAt: 1 });
 
-    expect(await db.folderStats(top.id)).toEqual({ folderCount: 3, subfolderCount: 2, bookmarkCount: 2 });
+    const stats = await db.folderStats(top.id);
+    expect(stats).toMatchObject({ folderCount: 3, subfolderCount: 2, bookmarkCount: 2 });
 
-    const result = await db.deleteFolder(top.id);
+    const result = await db.deleteFolder(top.id, stats);
     expect(new Set(result.folderIds)).toEqual(new Set([top.id, child.id, grandchild.id]));
     expect(new Set(result.bookmarkIds)).toEqual(new Set([a.id, b.id]));
 
@@ -57,6 +58,16 @@ describe('フォルダ削除のカスケード', () => {
     expect(await db.getText(a.id)).toBe('');
     expect(await db.getLinkCheck(a.id)).toBeNull();
     expect(await db.idb.get('grams', a.id)).toBeUndefined();
+  });
+
+  it('確認の後で中身が増えていたら消さずに確かめ直させる', async () => {
+    const top = await db.createFolder({ name: 'top' });
+    await add('https://a.example/', { folderId: top.id });
+    const stats = await db.folderStats(top.id);
+    await add('https://late.example/', { folderId: top.id });
+    await expect(db.deleteFolder(top.id, stats)).rejects.toThrow('確認の後でフォルダの中身が変わりました');
+    expect(await db.listBookmarks()).toHaveLength(2);
+    expect(await db.listFolders()).toHaveLength(1);
   });
 
   it('自分自身や子孫の下へは移動できない', async () => {

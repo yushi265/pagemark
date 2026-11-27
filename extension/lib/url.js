@@ -45,7 +45,8 @@ function decodeURIComponentSafe(s) {
 }
 
 export function isPrivateHost(hostname) {
-  const h = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '');
+  // 末尾のルートドット（"intranet.local."）は同じホストを指すので、付いたままだと接尾辞の判定をすり抜ける。
+  const h = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (h === '' || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
   const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (v4) {

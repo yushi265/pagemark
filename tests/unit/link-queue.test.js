@@ -84,3 +84,33 @@ describe('LinkCheckQueue の鮮度', () => {
     expect(seen).toEqual(['a', 'a']);
   });
 });
+
+describe('LinkCheckQueue の forget', () => {
+  it('結果の処理の中で forget した項目は、すぐ並べ直せる', async () => {
+    const seen = [];
+    let q;
+    q = new LinkCheckQueue({
+      check: async (it) => seen.push(it.id),
+      onResult: (it) => {
+        if (seen.length === 1) q.forget(it.id);
+      },
+    });
+    q.enqueue([{ id: 'a' }]);
+    await q.whenIdle();
+    q.enqueue([{ id: 'a' }]);
+    await q.whenIdle();
+    expect(seen).toEqual(['a', 'a']);
+  });
+});
+
+describe('LinkCheckQueue と URL の差し替え', () => {
+  it('同じ ID でも URL が変われば、確認済みでも並べ直す', async () => {
+    const seen = [];
+    const q = new LinkCheckQueue({ check: async (it) => seen.push(it.url) });
+    q.enqueue([{ id: 'a', url: 'https://old.example/' }]);
+    await q.whenIdle();
+    q.enqueue([{ id: 'a', url: 'https://old.example/' }, { id: 'a', url: 'https://new.example/' }]);
+    await q.whenIdle();
+    expect(seen).toEqual(['https://old.example/', 'https://new.example/']);
+  });
+});
