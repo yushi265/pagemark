@@ -141,7 +141,9 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       // 追加でファイルの設定まで上書きすると、手元で決めたバックアップの頻度や世代数が黙って変わってしまう。
       if (mode === 'replace' && parsed.settings) await saveSettings(parsed.settings);
       await afterMutation();
+      if (result.videos > 0) chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
       const notes = [];
+      if (result.videos) notes.push(`動画の記録 ${result.videos} 件も戻しました`);
       if (result.skipped.length) notes.push(`登録済みの ${result.skipped.length} 件は飛ばしました`);
       if (result.invalid.length) notes.push(`読めない ${result.invalid.length} 件は飛ばしました`);
       setStatus(`${result.added.toLocaleString()} 件を読み込みました${notes.length ? `（${notes.join('、')}）` : ''}`);

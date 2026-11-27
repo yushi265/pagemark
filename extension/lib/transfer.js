@@ -2,11 +2,13 @@ import { buildBookmarkRecord, ValidationError } from './db.js';
 import { truncateUtf8, MAX_TEXT_BYTES } from './search-index.js';
 import { sanitizeSettings } from './settings.js';
 import { cleanTagName, uniqueTagNames } from './tags.js';
+import { TRANSITIONS, isActive } from './video-status.js';
 
 export const EXPORT_FORMAT = 'pagemark';
-export const EXPORT_VERSION = 2;
-// 版 1 はタグが無いだけなので、そのまま読める。
-const READABLE_VERSIONS = [1, 2];
+export const EXPORT_VERSION = 3;
+// 版 1 はタグが、版 2 は動画の記録が無いだけなので、そのまま読める。
+const READABLE_VERSIONS = [1, 2, 3];
+const VIDEO_KINDS = ['hls', 'mp4'];
 
 async function blobToBase64(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -26,16 +28,18 @@ function base64ToBlob(data, type) {
 // 数千件・サムネイル込みを 1 つの文字列や文字列の配列で持つとメモリを圧迫するため、件ごとに Blob にして連ねる（大きな Blob はブラウザがディスクへ逃がせる）。
 export async function exportData(db, { now = Date.now(), settings = null } = {}) {
   const { folders, tags, bookmarks } = await db.snapshotIndex();
+  const folderName = (await db.getVideoFolder())?.name ?? (await db.getVideoFolderHint())?.name ?? null;
   // タグの ID は読み込み先で名前から引き直すので、ファイルには名前で書く（手で直しても読める）。
   const tagNames = new Map(tags.map((t) => [t.id, t.name]));
   const parts = [
     `{"format":${JSON.stringify(EXPORT_FORMAT)},"version":${EXPORT_VERSION},"exportedAt":${JSON.stringify(new Date(now).toISOString())},`,
     `"settings":${JSON.stringify(settings ? sanitizeSettings(settings) : null)},`,
+    `"videoFolder":${JSON.stringify(folderName ? { name: folderName } : null)},`,
     `"folders":${JSON.stringify(folders)},`,
     `"tags":${JSON.stringify(tags.map((t) => ({ name: t.name, createdAt: t.createdAt })))},"bookmarks":[`,
   ];
   let count = 0;
-  for await (const { record, text, thumb, link } of db.iterateBookmarkEntries(bookmarks)) {
+  for await (const { record, text, thumb, link, videos } of db.iterateBookmarkEntries(bookmarks)) {
     const { tagIds, ...rest } = record;
     const item = {
       ...rest,
@@ -45,6 +49,8 @@ export async function exportData(db, { now = Date.now(), settings = null } = {})
         ? { kind: thumb.kind, type: thumb.blob.type, width: thumb.width, height: thumb.height, data: await blobToBase64(thumb.blob) }
         : null,
       linkCheck: link ? { ...link, id: undefined } : null,
+      // 動画のファイルは入れない。ダウンロードの ID はこのブラウザの履歴でしか意味を持たない。
+      videos: videos.map(({ bookmarkId, pageKey, downloadId, progress, ...v }) => v),
     };
     parts.push(new Blob([`${count > 0 ? ',' : ''}${JSON.stringify(item)}`]));
     count += 1;
@@ -84,6 +90,59 @@ function breakCycles(folders) {
       cur = cur.parentId ? byId.get(cur.parentId) : null;
     }
   }
+}
+
+function httpUrl(v) {
+  try {
+    return /^https?:$/.test(new URL(v).protocol) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseDest(d) {
+  if (d?.type === 'downloads' && typeof d.path === 'string') return { type: 'downloads', path: d.path };
+  if (d?.type === 'folder' && typeof d.folder === 'string') return { type: 'folder', folder: d.folder };
+  return null;
+}
+
+// 書き出した時点で保存の途中だった記録は、このブラウザでは続きを取れないので「中断」として戻し、やり直せるようにする。
+function parseVideo(v) {
+  const sourceUrl = httpUrl(v?.sourceUrl);
+  const pageUrl = httpUrl(v?.pageUrl);
+  if (typeof v?.id !== 'string' || v.id === '' || !sourceUrl || !pageUrl || !VIDEO_KINDS.includes(v.kind) || !str(v.filename)) return null;
+  if (!(v.status in TRANSITIONS)) return null;
+  const interrupted = isActive(v);
+  const status = interrupted ? 'failed' : v.status;
+  const error = interrupted
+    ? { reason: 'interrupted' }
+    : v.error && typeof v.error === 'object'
+      ? { reason: typeof v.error.reason === 'string' ? v.error.reason : null, message: typeof v.error.message === 'string' ? v.error.message : null }
+      : null;
+  const headers = {};
+  for (const name of ['referer', 'origin']) {
+    const value = v.headers?.[name];
+    if (typeof value === 'string' || value === null) headers[name] = value;
+  }
+  return {
+    id: v.id,
+    pageUrl,
+    sourceUrl,
+    kind: v.kind,
+    filename: v.filename,
+    headers,
+    status,
+    progress: status === 'done' ? 1 : 0,
+    bytes: num(v.bytes, null),
+    duration: num(v.duration, null),
+    width: num(v.width, null),
+    height: num(v.height, null),
+    dest: status === 'done' ? parseDest(v.dest) : null,
+    error: status === 'failed' ? error : null,
+    downloadId: null,
+    createdAt: time(v.createdAt, Date.now()),
+    updatedAt: time(v.updatedAt, Date.now()),
+  };
 }
 
 export function parseExport(json) {
@@ -157,19 +216,21 @@ export function parseExport(json) {
       ? { state: lc.state, status: num(lc.status, null), location: typeof lc.location === 'string' ? lc.location : null, method: str(lc.method), checkedAt: lc.checkedAt }
       : null;
     const tagNames = Array.isArray(b.tags) ? uniqueTagNames(b.tags.filter((n) => typeof n === 'string')) : [];
-    entries.push({ record, tags: tagNames, text: truncateUtf8(str(b.text), MAX_TEXT_BYTES), thumb, link });
+    const videos = Array.isArray(b.videos) ? b.videos.map(parseVideo).filter(Boolean) : [];
+    entries.push({ record, tags: tagNames, text: truncateUtf8(str(b.text), MAX_TEXT_BYTES), thumb, link, videos });
   }
-  return { folders, tags, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null };
+  const videoFolder = typeof data.videoFolder?.name === 'string' && data.videoFolder.name.trim() ? { name: data.videoFolder.name } : null;
+  return { folders, tags, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null, videoFolder };
 }
 
 export async function importData(db, parsed, mode) {
   if (mode !== 'add' && mode !== 'replace') throw new ValidationError('読み込み方法が不正です');
-  const { folders, tags = [] } = parsed;
+  const { folders, tags = [], videoFolder = null } = parsed;
   let { entries } = parsed;
   if (mode === 'add') {
     // 既存と同じ ID のブックマークを上書きしないよう、追加では新しい ID を振る。
     entries = entries.map((e) => ({ ...e, record: { ...e.record, id: crypto.randomUUID() } }));
   }
-  const result = await db.importRecords({ folders, tags, entries }, mode);
+  const result = await db.importRecords({ folders, tags, entries, videoFolder }, mode);
   return { ...result, invalid: parsed.invalid ?? [] };
 }

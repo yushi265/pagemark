@@ -88,7 +88,8 @@ export function videoRow(video, { forget = false } = {}) {
   }
   const actions = document.createElement('div');
   actions.className = 'video-actions';
-  if (video.status === 'done' && video.dest?.type === 'downloads') actions.append(button('開く', 'open'), button('フォルダで表示', 'show'));
+  // 復元した記録はダウンロードの ID を持たず、このブラウザの履歴からファイルを開けない。
+  if (video.status === 'done' && video.dest?.type === 'downloads' && video.downloadId != null) actions.append(button('開く', 'open'), button('フォルダで表示', 'show'));
   if (isActive(video)) actions.append(button('中止', 'cancel'));
   if (video.status === 'failed' || video.status === 'cancelled') actions.append(button('やり直す', 'retry'));
   if (forget && !isActive(video)) actions.append(button('記録を外す', 'forget', 'danger'));
@@ -128,7 +129,10 @@ export async function runVideoAction(action, video, { db }) {
 // 保存先に選んだフォルダと、今その書き込みが許されているか。
 export async function videoFolderState(db) {
   const handle = await db.getVideoFolder();
-  if (!handle) return { handle: null, name: DEFAULT_VIDEO_DIR, permission: 'granted' };
+  if (!handle) {
+    const hint = await db.getVideoFolderHint();
+    return hint ? { handle: null, name: hint.name, permission: 'missing' } : { handle: null, name: DEFAULT_VIDEO_DIR, permission: 'granted' };
+  }
   let permission;
   try {
     permission = await handle.queryPermission({ mode: 'readwrite' });
@@ -152,11 +156,44 @@ export async function chooseVideoFolder(db) {
   return handle;
 }
 
-// 選んだフォルダの許可が切れているときに出す知らせ。ボタン 1 つで許可を出し直し、待っていた保存を続ける。
-export function renderPermissionBanner(el, state, { onChange }) {
+function bannerButton(label, cls, onClick, onChange) {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = cls;
+  b.textContent = label;
+  b.addEventListener('click', async () => {
+    try {
+      await onClick();
+    } catch (e) {
+      // 選ぶダイアログを閉じただけのときは、今のままにする。
+      if (e?.name !== 'AbortError') throw e;
+    } finally {
+      await onChange();
+    }
+  });
+  return b;
+}
+
+// 選んだフォルダの許可が切れているとき・復元したデータのフォルダを選び直すときに出す知らせ。
+// ボタン 1 つで許可を出し直し（選び直し）、待っていた保存を続ける。
+export function renderPermissionBanner(el, state, { db, onChange }) {
   el.replaceChildren();
-  el.hidden = !state.handle || state.permission === 'granted';
+  el.hidden = state.permission === 'granted';
   if (el.hidden) return;
+  if (state.permission === 'missing') {
+    const text = document.createElement('span');
+    text.textContent = `復元したデータでは動画の保存先がフォルダ「${state.name}」でした。このブラウザでもう一度選んでください（選ぶまでは ${DEFAULT_VIDEO_DIR} に保存します）。`;
+    const resume = () => sendMessage({ type: 'resumeVideos' });
+    el.append(
+      text,
+      bannerButton('フォルダを選ぶ', 'primary', async () => {
+        await chooseVideoFolder(db);
+        await resume();
+      }, onChange),
+      bannerButton(`${DEFAULT_VIDEO_DIR} のままにする`, '', () => db.setVideoFolder(null), onChange),
+    );
+    return;
+  }
   const text = document.createElement('span');
   text.textContent = `動画の保存先フォルダ「${state.name}」への書き込みの許可が切れています。`;
   const grant = document.createElement('button');

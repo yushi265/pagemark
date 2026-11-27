@@ -399,3 +399,47 @@ test('保存前の確認に失敗しても、後ろに並んだ保存待ちは�
     .poll(async () => Object.fromEntries((await videosInDb(extPage)).map((v) => [v.filename, v.status])), { timeout: 30_000 })
     .toEqual({ 'gone.mp4': 'failed', 'clip.mp4': 'done' });
 });
+
+test('書き出したファイルから別のブラウザに戻すと動画の記録が元どおりになり、保存先フォルダは選び直しを求める', async ({ context, sw, extensionId, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
+  const [saved] = await videosInDb(extPage);
+
+  const list = await openList(context, extensionId);
+  const [download] = await Promise.all([list.waitForEvent('download'), list.locator('#export').click()]);
+  const path = await download.path();
+  expect(JSON.parse(await readFile(path, 'utf8')).videoFolder).toEqual({ name: 'chosen' });
+
+  // 別のブラウザ（動画の記録も保存先フォルダの許可も無い）を再現する。
+  await extPage.evaluate(async () => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    await db.idb.clear('videos');
+    await db.setVideoFolder(null);
+    db.close();
+  });
+  await list.locator('#import-file').setInputFiles(path);
+  await list.locator('#import-dialog input[value="replace"]').check();
+  await list.locator('#import-dialog button[value="ok"]').click();
+  await list.locator('#confirm-ok').click();
+  await expect(list.locator('#status')).toContainText('1 件を読み込みました（動画の記録 1 件も戻しました）');
+  expect(await videosInDb(extPage)).toEqual([{ ...saved, downloadId: null }]);
+  await expect(list.locator('.card .video-chip')).toHaveText(/^🎞/);
+  await expect(list.locator('#video-permission')).toContainText('復元したデータでは動画の保存先がフォルダ「chosen」でした。');
+
+  await list.evaluate(() => {
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('again', { create: true });
+  });
+  await list.locator('#video-permission button', { hasText: 'フォルダを選ぶ' }).click();
+  await expect(list.locator('#video-permission')).toBeHidden();
+  expect(await extPage.evaluate(async () => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const out = { folder: (await db.getVideoFolder())?.name, hint: await db.getVideoFolderHint() };
+    db.close();
+    return out;
+  })).toEqual({ folder: 'again', hint: null });
+});

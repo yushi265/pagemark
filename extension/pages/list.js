@@ -494,7 +494,7 @@ async function reloadVideos({ render = true } = {}) {
   const active = [...state.videos.values()].flat().filter(isActive).length;
   $('video-saving').hidden = active === 0;
   $('video-saving').textContent = `保存中・保存待ち ${active} 件`;
-  renderPermissionBanner($('video-permission'), folder, { onChange: () => reloadVideos() });
+  renderPermissionBanner($('video-permission'), folder, { db: state.db, onChange: () => reloadVideos() });
   if ($('edit-dialog').open) renderEditVideos();
   if (!render) return;
   if (state.videoOnly) renderView();

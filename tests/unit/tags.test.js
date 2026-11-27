@@ -211,7 +211,7 @@ describe('書き出し・読み込みとバックアップのタグ', () => {
     try {
       const { blob } = await exportData(db);
       const json = JSON.parse(await blob.text());
-      expect(json.version).toBe(2);
+      expect(json.version).toBeGreaterThanOrEqual(2);
       expect(json.bookmarks.find((x) => x.url === 'https://a.example/').tags.sort()).toEqual(['旅行', '料理'].sort());
       await importData(dst, parseExport(await blob.text()), 'replace');
       expect(await namesByUrl(dst)).toEqual({ 'https://a.example/': ['旅行', '料理'].sort(), 'https://b.example/': ['料理'] });

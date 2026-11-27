@@ -8,6 +8,7 @@ import {
   videoFolderState,
   ensureFolderPermission,
   renderPermissionBanner,
+  DEFAULT_VIDEO_DIR,
 } from '../lib/video-view.js';
 
 const $ = (id) => document.getElementById(id);
@@ -76,11 +77,11 @@ export function createPageVideos({ db }) {
     state.videos = videos;
     $('videos').hidden = !page.supported;
     if (!page.supported) return;
-    renderPermissionBanner($('video-permission'), folder, { onChange: render });
+    renderPermissionBanner($('video-permission'), folder, { db, onChange: render });
     $('detected').replaceChildren(...page.media.map(detectedRow));
     $('detected-empty').hidden = page.media.length > 0;
     $('saved-videos').replaceChildren(...videos.map((v) => videoRow(v)));
-    $('video-dest').textContent = `保存先: ${folder.name}（一覧の「設定」で変えられます）`;
+    $('video-dest').textContent = `保存先: ${folder.handle ? folder.name : DEFAULT_VIDEO_DIR}（一覧の「設定」で変えられます）`;
   }
 
   function show(tabId) {

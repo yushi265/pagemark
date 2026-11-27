@@ -14,6 +14,8 @@ const ALL_STORES = ['folders', 'tags', ...BOOKMARK_STORES];
 // ブックマークの ID と URL の両方で照合するので、読み込みで同じ ID に別ページが入っても取り違えない。
 const DELETE_STORES = [...BOOKMARK_STORES, 'videos'];
 const VIDEO_FOLDER_KEY = 'videoFolder';
+// フォルダの許可（FileSystemDirectoryHandle）は書き出せないので、復元したときは名前だけを残して選び直してもらう。
+const VIDEO_FOLDER_HINT_KEY = 'videoFolderToChoose';
 
 export class DuplicateBookmarkError extends Error {
   constructor(existing) {
@@ -606,13 +608,21 @@ export class PagemarkDb {
   }
 
   async setVideoFolder(handle) {
-    if (handle) await this.idb.put('handles', handle, VIDEO_FOLDER_KEY);
-    else await this.idb.delete('handles', VIDEO_FOLDER_KEY);
+    const tx = this.idb.transaction('handles', 'readwrite');
+    if (handle) await tx.store.put(handle, VIDEO_FOLDER_KEY);
+    else await tx.store.delete(VIDEO_FOLDER_KEY);
+    await tx.store.delete(VIDEO_FOLDER_HINT_KEY);
+    await tx.done;
+  }
+
+  async getVideoFolderHint() {
+    return (await this.idb.get('handles', VIDEO_FOLDER_HINT_KEY)) ?? null;
   }
 
   // 件数が多くてもチャンクに分けないのは、replace の途中で失敗したときに元のデータを失わないため。
   // entries の tags は名前で受け取り、同じ名前の既存タグがあればそれを使う（追加の読み込みでタグが二重にならない）。
-  async importRecords({ folders, tags = [], entries }, mode) {
+  // 動画の記録は同じ ID が手元にあれば手元を残す（保存の途中の記録を、ファイルの古い状態で上書きしない）。
+  async importRecords({ folders, tags = [], entries, videoFolder = null }, mode) {
     for (const f of folders) {
       if (typeof f?.id !== 'string' || typeof f.name !== 'string') throw new ValidationError('フォルダのデータが壊れています');
     }
@@ -622,7 +632,7 @@ export class PagemarkDb {
         throw new ValidationError('ブックマークのデータが壊れています');
       }
     }
-    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
+    const tx = this.idb.transaction([...ALL_STORES, 'videos', 'handles'], 'readwrite');
     try {
       if (mode === 'replace') {
         for (const store of ALL_STORES) await tx.objectStore(store).clear();
@@ -640,19 +650,32 @@ export class PagemarkDb {
         await tagStore.put({ id: newId(), name, key: tagKey(name), createdAt: Number.isFinite(t.createdAt) ? t.createdAt : Date.now() });
       }
       const keyIndex = tx.objectStore('bookmarks').index('key');
+      const videoStore = tx.objectStore('videos');
       let added = 0;
+      let videos = 0;
       const skipped = [];
       for (const entry of entries) {
-        if (await keyIndex.get(entry.record.key)) {
+        // 登録済みのページでも、そのページで保存した動画の記録は結び付け直す。
+        let owner = await keyIndex.get(entry.record.key);
+        if (owner) {
           skipped.push(entry.record.url);
-          continue;
+        } else {
+          owner = { ...entry.record, tagIds: await resolveTagIds(tx, entry.tags ?? []) };
+          await putBookmarkRows(tx, owner, entry);
+          added += 1;
         }
-        const record = { ...entry.record, tagIds: await resolveTagIds(tx, entry.tags ?? []) };
-        await putBookmarkRows(tx, record, entry);
-        added += 1;
+        for (const video of entry.videos ?? []) {
+          if (await videoStore.get(video.id)) continue;
+          await videoStore.put({ ...video, bookmarkId: owner.id, pageKey: owner.key });
+          videos += 1;
+        }
+      }
+      const handles = tx.objectStore('handles');
+      if (mode === 'replace' && videoFolder && !(await handles.get(VIDEO_FOLDER_KEY))) {
+        await handles.put({ name: videoFolder.name }, VIDEO_FOLDER_HINT_KEY);
       }
       await tx.done;
-      return { added, skipped };
+      return { added, skipped, videos };
     } catch (e) {
       // put が同期的に投げた例外ではトランザクションが自動で中止されず、先に済んだ clear が確定してしまう。
       try {
@@ -680,18 +703,19 @@ export class PagemarkDb {
   // 別ページの本文や画像が混ざった書き出しになるので中止する。
   async *iterateBookmarkEntries(records) {
     for (const record of records) {
-      const tx = this.idb.transaction(['bookmarks', 'texts', 'thumbs', 'links']);
-      const [current, text, thumb, link] = await Promise.all([
+      const tx = this.idb.transaction(['bookmarks', 'texts', 'thumbs', 'links', 'videos']);
+      const [current, text, thumb, link, videos] = await Promise.all([
         tx.objectStore('bookmarks').get(record.id),
         tx.objectStore('texts').get(record.id),
         tx.objectStore('thumbs').get(record.id),
         tx.objectStore('links').get(record.id),
+        tx.objectStore('videos').index('bookmarkId').getAll(record.id),
       ]);
       await tx.done;
       if (!current || JSON.stringify(current) !== JSON.stringify(record)) {
         throw new ConcurrentChangeError();
       }
-      yield { record, text: text?.text ?? '', thumb: thumb ?? null, link: link ?? null };
+      yield { record, text: text?.text ?? '', thumb: thumb ?? null, link: link ?? null, videos: videos.filter((v) => v.pageKey === record.key) };
     }
   }
 
