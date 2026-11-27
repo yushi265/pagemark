@@ -21,9 +21,9 @@ describe('aggregateVisits', () => {
     expect(result).toEqual({ count: 1, lastVisitTime: load - 700 });
   });
 
-  it('今回の訪問がナビゲーションの確定より僅かに後に記録されても、その直前の訪問は前回として数える', () => {
-    const result = aggregateVisits([v(1, load - 27), v(2, load + 0.156)], load);
-    expect(result).toEqual({ count: 1, lastVisitTime: load - 27 });
+  it('確定の直後に別タブで同じページを開いた訪問の方が近くても、今回の訪問と取り違えない', () => {
+    const result = aggregateVisits([v(1, 1000), v(2, load - 7), v(3, load + 1)], load);
+    expect(result).toEqual({ count: 1, lastVisitTime: 1000 });
   });
 
   it('今回の訪問がまだ記録されていなくても、確定より前の前回を今回とみなして落とさない', () => {
