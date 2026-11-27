@@ -146,6 +146,32 @@ test.describe('訪問済みバッジ', () => {
     await popup.locator('main').screenshot({ path: join(SCREENSHOT_DIR, 'popup-visited.png') });
   });
 
+  test('ブラウザ起動直後で読み込みの通知が遅れても、今回の訪問を前回と数えない', async ({ context, sw, server }) => {
+    const url = `${server.origin}/article/startup`;
+    const page = await openTarget(context, url);
+    const first = await tabIdOf(sw, url);
+    await page.goto(`${server.origin}/blank`);
+
+    // 起動中の Service Worker と同じく、ブラウザが訪問を記録してから数秒たって通知を受け取る状態を作る。
+    await sw.evaluate(() => {
+      setTimeout(() => {
+        const until = Date.now() + 2500;
+        while (Date.now() < until);
+      }, 0);
+    });
+    await page.goto(url);
+    await page.waitForTimeout(3000);
+    const count = (tabId) => sw.evaluate(async (id) => (await globalThis.pagemark.getPageState(id)).visits.count, tabId);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), first)).toBe('1');
+    expect(await count(first)).toBe(1);
+
+    await openTarget(context, url);
+    await expect.poll(() => sw.evaluate(async (u) => (await chrome.tabs.query({ url: u })).length, url)).toBe(2);
+    const second = await sw.evaluate(async ([u, id]) => (await chrome.tabs.query({ url: u })).find((t) => t.id !== id).id, [url, first]);
+    await expect.poll(() => count(second)).toBe(2);
+    expect(await count(first)).toBe(1);
+  });
+
   test('リロードやクエリだけの変更は今開いている分の続きとして数えない', async ({ context, sw, server }) => {
     const url = `${server.origin}/article/reload`;
     const page = await openTarget(context, url);
