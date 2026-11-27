@@ -422,12 +422,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // 今回の訪問を「前回」と数えてしまう。webNavigation はブラウザ側でナビゲーションが確定した時刻を持っている。
 async function onNavigated(details, options) {
   if (details.frameId !== 0 || details.tabId < 0) return;
-  await videos.forgetTab(details.tabId, normalizeUrl(details.url));
+  // 新しい文書が読み込まれたら（同じ URL の再読み込みでも）、前の文書で見つけた動画の URL はもう使えないことがある
+  // （署名付き URL）。履歴の書き換えだけなら、ページが変わったときに限って外す。
+  await videos.forgetTab(details.tabId, options?.newDocument ? null : normalizeUrl(details.url));
   await recordLoadInOrder(details.tabId, details.url, details.timeStamp, options);
   await refreshTab(details.tabId);
 }
 
-chrome.webNavigation.onCommitted.addListener((details) => onNavigated(details, { committedAgain: details.transitionType !== 'reload' }));
+chrome.webNavigation.onCommitted.addListener((details) =>
+  onNavigated(details, { committedAgain: details.transitionType !== 'reload', newDocument: true }),
+);
 // replaceState などで同じ URL のまま履歴の状態だけを書き換えるページがあり、それを新しい読み込みとみなすと今の閲覧を「前回」と数える。
 chrome.webNavigation.onHistoryStateUpdated.addListener((details) => onNavigated(details));
 // エラーページは onCommitted を伴わない。同じ通知は中止された読み込み（204・ダウンロード・停止）でも届き、そのときは元のページが

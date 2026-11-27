@@ -83,6 +83,12 @@ describe('HLS のプレイリスト', () => {
     expect(parsePlaylist(vod('#EXT-X-PLAYLIST-TYPE:VOD').replace('#EXT-X-ENDLIST', ''), 'https://x/').live).toBe(false);
   });
 
+  it('初期化セグメントの BYTERANGE を読む', () => {
+    const p = parsePlaylist(vod('#EXT-X-MAP:URI="all.mp4",BYTERANGE="720@0"'), 'https://x/v/i.m3u8');
+    expect(p.maps).toEqual([{ url: 'https://x/v/all.mp4', range: { offset: 0, length: 720 } }]);
+    expect(parsePlaylist(vod('#EXT-X-MAP:URI="init.mp4"'), 'https://x/').maps[0].range).toBe(null);
+  });
+
   it('属性の引用符の中のカンマで区切らない', () => {
     expect(parseAttributes('CODECS="avc1.64001e,mp4a.40.2",BANDWIDTH=10')).toEqual({ CODECS: 'avc1.64001e,mp4a.40.2', BANDWIDTH: '10' });
   });
@@ -162,7 +168,7 @@ describe('保存する前の調べ', () => {
       if (!(u in files)) throw new Error(`404 ${u}`);
       return { text: files[u], url: u };
     },
-    fetchBytes: async (u) => files[u],
+    fetchBytes: async (u, range) => (range ? files[u].subarray(range.offset, range.offset + range.length) : files[u]),
   });
 
   it('最高画質の長さ・解像度・見込みの容量と、取得先のホストを返す', async () => {
@@ -204,6 +210,11 @@ describe('保存する前の調べ', () => {
     expect(await one(vod().replace('#EXT-X-ENDLIST', ''))).toMatchObject({ ok: false, reason: 'live' });
     expect(await one(vod('#EXT-X-MAP:URI="init.mp4"'), { 'https://x/init.mp4': initSegment('encv') })).toMatchObject({ ok: false, reason: 'drm' });
     expect((await one(vod('#EXT-X-MAP:URI="init.mp4"'), { 'https://x/init.mp4': initSegment('avc1') })).ok).toBe(true);
+    // 初期化部分の後ろに暗号化された別の初期化が続いていても、BYTERANGE の範囲だけで判定する。
+    const joined = new Uint8Array([...initSegment('avc1'), ...initSegment('encv')]);
+    const len = initSegment('avc1').length;
+    expect((await one(vod(`#EXT-X-MAP:URI="all.mp4",BYTERANGE="${len}@0"`), { 'https://x/all.mp4': joined })).ok).toBe(true);
+    expect(await one(vod(`#EXT-X-MAP:URI="all.mp4",BYTERANGE="${joined.length - len}@${len}"`), { 'https://x/all.mp4': joined })).toMatchObject({ reason: 'drm' });
     expect(await inspectMedia({ url: 'https://r1.googlevideo.com/x.m3u8', kind: 'hls' }, server({}))).toMatchObject({ ok: false, reason: 'youtube' });
   });
 });

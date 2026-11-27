@@ -1,4 +1,4 @@
-import { normalizeUrl } from './url.js';
+import { normalizeUrl, isPrivateHost } from './url.js';
 import { mediaKindOf, isYouTubeUrl, REFUSALS, videoFileName, assertReachable } from './media-policy.js';
 import { inspectMedia } from './media-inspect.js';
 import { registerTab, PageChangedError } from './register.js';
@@ -9,6 +9,8 @@ const FETCH_TIMEOUT_MS = 20_000;
 // 見つけた動画を調べる取得と、保存の取得とで、Referer を付け足す規則を分ける（互いの対象ホストを上書きしない）。
 const CHECK_RULE = 1;
 const JOB_RULE = 2;
+const LAN_BLOCK_RULE = 3;
+const MAX_INIT_BYTES = 4 * 1024 * 1024;
 const OFFSCREEN_URL = 'offscreen/video.html';
 const DOWNLOAD_DIR = 'pagemark-video';
 const mediaKey = (tabId) => `media:${tabId}`;
@@ -74,20 +76,52 @@ async function setRefererRule(id, hosts, headers = {}, { exactUrl = null } = {})
   await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id], addRules });
 }
 
+// 公開のページの動画を保存する間は、拡張（タブに属さない要求）から LAN 内のアドレスへの要求を止める。
+// 保存では CDN の転送を追う必要があるが、fetch は転送先を送る前に見せないので、ブラウザ側の規則で転送の各段を止める。
+// 名前で LAN 内に解決されるホスト（DNS rebinding）までは防げない。
+// 1 つの正規表現にまとめると、規則の上限（コンパイル後 2 KB）を超えるので、種類ごとに分ける。
+const HOST_END = '(:[0-9]+)?(/|$)';
+const LAN_PATTERNS = [
+  `^[a-z]+://(127|10|0)\\.[0-9.]+${HOST_END}`,
+  `^[a-z]+://(169\\.254|192\\.168|172\\.(1[6-9]|2[0-9]|3[01]))\\.[0-9.]+${HOST_END}`,
+  `^[a-z]+://100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9.]+${HOST_END}`,
+  `^[a-z]+://[^/:.\\[]+${HOST_END}`,
+  `^[a-z]+://[^/:]*\\.(localhost|local|internal|lan|home\\.arpa|intranet|corp)${HOST_END}`,
+  `^[a-z]+://\\[(::1?|f[cd][0-9a-f:]*|fe[89ab][0-9a-f:]*|::ffff:[0-9a-f.:]*)\\]${HOST_END}`,
+];
+const LAN_RULE_IDS = LAN_PATTERNS.map((_, i) => LAN_BLOCK_RULE + i);
+
+async function setLanBlock(on) {
+  const addRules = on
+    ? LAN_PATTERNS.map((regexFilter, i) => ({
+        id: LAN_RULE_IDS[i],
+        priority: 3,
+        action: { type: 'block' },
+        condition: { regexFilter, tabIds: [chrome.tabs.TAB_ID_NONE] },
+      }))
+    : [];
+  await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: LAN_RULE_IDS, addRules });
+}
+
+async function clearJobRules() {
+  await setRefererRule(JOB_RULE, []);
+  await setLanBlock(false);
+}
+
 // 利用者が「保存」を押す前の自動の確認（automatic）では、Cookie を見つけた動画と同じオリジンにだけ付け、
 // 転送も追わない（転送先が LAN 内かどうかを、要求を送る前に確かめられないため）。
 function fetchersFor(ruleId, headers, { pageUrl, sourceUrl, automatic }) {
   const cookieOrigin = new URL(sourceUrl).origin;
-  async function get(url) {
+  async function get(url, extraHeaders = {}) {
     assertReachable(url, pageUrl);
     await setRefererRule(ruleId, [hostOf(url)], headers, { exactUrl: automatic ? url : null });
     const res = await fetch(url, {
+      headers: extraHeaders,
       credentials: !automatic || new URL(url).origin === cookieOrigin ? 'include' : 'omit',
       redirect: automatic ? 'error' : 'follow',
       cache: 'no-store',
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
-    // 保存では転送を追うので、LAN 内へ転送された中身は使わない（要求そのものは送られてしまう）。
     assertReachable(res.url, pageUrl);
     if (!res.ok) throw new Error(`取得できませんでした（HTTP ${res.status}）`);
     return res;
@@ -97,7 +131,28 @@ function fetchersFor(ruleId, headers, { pageUrl, sourceUrl, automatic }) {
       const res = await get(url);
       return { text: await res.text(), url: res.url };
     },
-    fetchBytes: async (url) => new Uint8Array(await (await get(url)).arrayBuffer()),
+    // 初期化セグメントだけを読む。範囲が無いときも、長い fMP4 を丸ごと読み込まないよう先頭で打ち切る。
+    fetchBytes: async (url, range = null) => {
+      const res = await get(url, range ? { Range: `bytes=${range.offset}-${range.offset + range.length - 1}` } : {});
+      const limit = range ? range.length : MAX_INIT_BYTES;
+      const reader = res.body.getReader();
+      const chunks = [];
+      let size = 0;
+      while (size < limit) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        chunks.push(value);
+        size += value.length;
+      }
+      await reader.cancel().catch(() => {});
+      const out = new Uint8Array(Math.min(size, limit));
+      let at = 0;
+      for (const c of chunks) {
+        out.set(c.subarray(0, out.length - at), at);
+        at += Math.min(c.length, out.length - at);
+      }
+      return out;
+    },
   };
 }
 
@@ -121,11 +176,11 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     onMediaChanged(tabId);
   }
 
-  // ページが変わったら、前のページで見つけた動画を一覧から外す。
+  // ページが変わったら、前のページで見つけた動画を一覧から外す。pageKey が null なら必ず外す。
   function forgetTab(tabId, pageKey = null) {
     return inTab(tabId, async () => {
       const list = await readMedia(tabId);
-      if (!list || list.pageKey === pageKey) return;
+      if (!list || (pageKey !== null && list.pageKey === pageKey)) return;
       await chrome.storage.session.remove(mediaKey(tabId));
       onMediaChanged(tabId);
     });
@@ -277,7 +332,7 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   }
 
   async function fail(db, id, error) {
-    await setRefererRule(JOB_RULE, []);
+    await clearJobRules();
     await db.updateVideo(id, { status: 'failed', error });
     broadcastVideos();
   }
@@ -319,6 +374,7 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
       if (isYouTubeUrl(video.pageUrl) || isYouTubeUrl(video.sourceUrl)) return await fail(db, video.id, { reason: 'youtube' });
       // 見つけた後でプレイリストが差し替わることがあるので、保存を始める前にもう一度断る対象かを確かめる。
       assertReachable(video.sourceUrl, video.pageUrl);
+      await setLanBlock(!isPrivateHost(hostOf(video.pageUrl)));
       const info = await inspectMedia(
         { url: video.sourceUrl, kind: video.kind },
         fetchersFor(JOB_RULE, video.headers, { pageUrl: video.pageUrl, sourceUrl: video.sourceUrl, automatic: false }),
@@ -375,12 +431,13 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     return inJobs(async () => {
       const db = await getDb();
       const video = await db.getVideo(msg.id);
-      await setRefererRule(JOB_RULE, []);
       // 中止した後や記録を外した後に届いた結果は捨てる（offscreen 側は書きかけのファイルを片付け済み）。
+      // そのときの規則は、もう次の保存のものなので消さない。
       if (video?.status !== 'running' || video.downloadId != null) {
         if (msg.blobUrl) await release(msg.id);
         return pumpLocked();
       }
+      await clearJobRules();
       if (msg.needsPermission) {
         await db.updateVideo(video.id, { status: 'waiting', error: { reason: 'permission' } });
       } else if (msg.cancelled) {
@@ -430,7 +487,7 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
       const updated = video && (await db.updateVideo(id, { status: 'cancelled' }));
       if (!updated) throw new Error('この保存はもう中止できません');
       if (video.status === 'running') {
-        await setRefererRule(JOB_RULE, []);
+        await clearJobRules();
         if (video.downloadId != null) {
           await chrome.downloads.cancel(video.downloadId).catch(() => {});
           await release(id);
@@ -475,5 +532,5 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   chrome.webRequest.onResponseStarted.addListener(onResponseStarted, MEDIA_FILTER, ['responseHeaders']);
   chrome.downloads.onChanged.addListener(onDownloadChanged);
 
-  return { mediaFor, forgetTab, save, cancel, retry, resumeWaiting, pump, onFinished, onProgress };
+  return { mediaFor, forgetTab, save, cancel, retry, resumeWaiting, pump, onFinished, onProgress, setLanBlock };
 }

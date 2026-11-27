@@ -153,6 +153,21 @@ async function putBookmarkRows(tx, record, { text = '', thumb = null, link = nul
   if (link) await tx.objectStore('links').put({ ...link, id: record.id });
 }
 
+export class VideoBusyError extends Error {
+  constructor() {
+    super('動画を保存している途中のブックマークがあります。保存を中止するか終わるのを待ってから削除してください');
+    this.name = 'VideoBusyError';
+  }
+}
+
+// 保存の途中の記録を消すと、書き込みが続いているファイルを画面から中止も追跡もできなくなる。
+async function assertNoActiveVideos(tx, bookmarkIds) {
+  const byBookmark = tx.objectStore('videos').index('bookmarkId');
+  for (const id of bookmarkIds) {
+    if ((await byBookmark.getAll(id)).some(isActive)) throw new VideoBusyError();
+  }
+}
+
 // 保存した動画のファイルは消さず、記録だけを外す。
 async function deleteBookmarkRows(tx, id) {
   for (const store of BOOKMARK_STORES) await tx.objectStore(store).delete(id);
@@ -268,6 +283,14 @@ export class PagemarkDb {
         throw new ConcurrentChangeError('確認の後でフォルダの中身が変わりました。件数を確かめ直してください');
       }
     }
+    try {
+      const inside = [];
+      for (const fid of ids) inside.push(...(await byFolder.getAllKeys(fid)));
+      await assertNoActiveVideos(tx, inside);
+    } catch (e) {
+      abort(tx);
+      throw e;
+    }
     const deletedBookmarkIds = [];
     for (const fid of ids) {
       for (const bid of await byFolder.getAllKeys(fid)) {
@@ -359,6 +382,12 @@ export class PagemarkDb {
     if (expectedUrl !== null && (await tx.objectStore('bookmarks').get(id))?.url !== expectedUrl) {
       abort(tx);
       throw new ConcurrentChangeError('別の画面でこのブックマークが置き換えられました。表示を更新してください');
+    }
+    try {
+      await assertNoActiveVideos(tx, [id]);
+    } catch (e) {
+      abort(tx);
+      throw e;
     }
     await deleteBookmarkRows(tx, id);
     await tx.done;

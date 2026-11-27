@@ -17,11 +17,14 @@ function videoResponse(mode, file, req) {
   // 動画のつもりの URL が、ログインし直しを求める HTML を 200 で返す。
   if (modes.has('html')) return { status: 200, type: 'text/html', body: Buffer.from('<!doctype html><title>login</title>') };
   if (file === 'key.bin') return { status: 200, type: 'application/octet-stream', body: VIDEO_KEY };
-  const path = file === 'clip.mp4' ? join(VIDEO_DIR, file) : join(VIDEO_DIR, 'hls', basename(file));
+  // 拡張子は .mp4 でも、中身は MPEG-TS（別形式）を返す。
+  const path =
+    file === 'clip.mp4' ? (modes.has('ts') ? join(VIDEO_DIR, 'hls', 'segment-3-1.ts') : join(VIDEO_DIR, file)) : join(VIDEO_DIR, 'hls', basename(file));
   if (!existsSync(path)) return { status: 404 };
   let body = readFileSync(path);
   const isMediaPlaylist = file.endsWith('.m3u8') && file !== 'master.m3u8';
   // 2 つの画質の BANDWIDTH を同じにする（どちらを選ぶかを帯域だけでは決められない）。
+  if (modes.has('nores') && file === 'master.m3u8') body = Buffer.from(body.toString().replace(/,RESOLUTION=\d+x\d+/g, ''));
   if (modes.has('tie') && file === 'master.m3u8') body = Buffer.from(body.toString().replace(/BANDWIDTH=\d+/g, 'BANDWIDTH=500000'));
   if (isMediaPlaylist) {
     let text = body.toString();

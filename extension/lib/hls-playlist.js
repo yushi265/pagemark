@@ -67,6 +67,7 @@ export function parsePlaylist(text, baseUrl) {
   const segmentUrls = [];
   const keys = [];
   const mapUrls = [];
+  const maps = [];
   let duration = 0;
   let endList = false;
   let playlistType = null;
@@ -74,8 +75,13 @@ export function parsePlaylist(text, baseUrl) {
     if (line.startsWith('#EXTINF:')) duration += Number.parseFloat(tagValue(line, '#EXTINF')) || 0;
     else if (line.startsWith('#EXT-X-KEY:')) keys.push(keyOf(parseAttributes(tagValue(line, '#EXT-X-KEY')), baseUrl));
     else if (line.startsWith('#EXT-X-MAP:')) {
-      const uri = parseAttributes(tagValue(line, '#EXT-X-MAP')).URI;
-      if (uri) mapUrls.push(resolve(uri));
+      const attrs = parseAttributes(tagValue(line, '#EXT-X-MAP'));
+      if (attrs.URI) {
+        mapUrls.push(resolve(attrs.URI));
+        // 初期化部分とメディアを 1 つのファイルに入れた fMP4 では、BYTERANGE（長さ@位置）が初期化部分を指す。
+        const [length, offset] = (attrs.BYTERANGE ?? '').split('@').map(Number);
+        maps.push({ url: resolve(attrs.URI), range: length > 0 ? { offset: offset || 0, length } : null });
+      }
     } else if (line === '#EXT-X-ENDLIST') endList = true;
     else if (line.startsWith('#EXT-X-PLAYLIST-TYPE:')) playlistType = tagValue(line, '#EXT-X-PLAYLIST-TYPE').trim();
     else if (!line.startsWith('#')) segmentUrls.push(resolve(line));
@@ -88,6 +94,7 @@ export function parsePlaylist(text, baseUrl) {
     segmentUrls,
     keys,
     mapUrls,
+    maps,
   };
 }
 

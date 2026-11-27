@@ -19,12 +19,63 @@ class Canceled extends Error {}
 let current = null;
 const finished = new Map();
 
+const STALL_MS = 60_000;
+
+class StallError extends Error {
+  constructor() {
+    super(`配信元からの受信が ${STALL_MS / 1000} 秒止まったので、保存をやめました`);
+    this.name = 'StallError';
+  }
+}
+
+// 配信元が応答を開いたまま送るのをやめると、期限の無い fetch はいつまでも待ち、後ろの保存もすべて止まる。
+// 長い動画の取得は妨げないよう、全体の時間ではなく、受信が止まっている時間で打ち切る。
+async function fetchWithStallTimeout(input, init = {}) {
+  const controller = new AbortController();
+  const outer = init.signal;
+  if (outer?.aborted) controller.abort(outer.reason);
+  outer?.addEventListener('abort', () => controller.abort(outer.reason), { once: true });
+  let timer = 0;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new StallError()), STALL_MS);
+  };
+  arm();
+  let res;
+  try {
+    res = await fetch(input, { ...init, signal: controller.signal });
+  } catch (e) {
+    clearTimeout(timer);
+    throw e;
+  }
+  if (!res.body) {
+    clearTimeout(timer);
+    return res;
+  }
+  arm();
+  const body = res.body.pipeThrough(
+    new TransformStream({
+      transform(chunk, c) {
+        arm();
+        c.enqueue(chunk);
+      },
+      flush() {
+        clearTimeout(timer);
+      },
+    }),
+  );
+  const wrapped = new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
+  // 転送後の URL は、プレイリストの相対 URI を解決するのに使われる。
+  Object.defineProperty(wrapped, 'url', { value: res.url });
+  return wrapped;
+}
+
 // Service Worker が保存の前に確かめた後でも、プレイリストが差し替わって別の先を指すことがあるので、取りに行くたびに確かめる。
 function fetcherFor(job) {
   return async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     assertReachable(url, job.pageUrl);
-    const res = await fetch(input, { ...init, credentials: 'include' });
+    const res = await fetchWithStallTimeout(input, { ...init, credentials: 'include' });
     assertReachable(res.url || url, job.pageUrl);
     return res;
   };
@@ -114,13 +165,21 @@ async function convertHls(job, writable, signal, report) {
   try {
     // Mediabunny に任せると、帯域が同じ画質どうしで Service Worker が確かめたのと別の画質を選ぶことがある。
     // 確かめた画質（解像度と帯域）に一番近い映像と、それと組になる音声だけを残す。
+    // RESOLUTION の無いプレイリストでは寸法をすぐには返せないので、寸法は非同期で読み、読めなければ帯域だけで比べる。
     const want = job.variant;
+    const sameSize = async (t) => {
+      if (!want?.width) return false;
+      try {
+        return (await t.getDisplayWidth()) === want.width && (await t.getDisplayHeight()) === want.height;
+      } catch {
+        return false;
+      }
+    };
     const video = await input.getPrimaryVideoTrack({
-      sortBy: async (t) => [
-        want && t.displayWidth === want.width && t.displayHeight === want.height ? 0 : 1,
-        want && (await t.getBitrate()) === want.bandwidth ? 0 : 1,
-        -((await t.getBitrate()) ?? 0),
-      ],
+      sortBy: async (t) => {
+        const bitrate = (await t.getBitrate()) ?? 0;
+        return [(await sameSize(t)) ? 0 : 1, want && bitrate === want.bandwidth ? 0 : 1, -bitrate];
+      },
     });
     const audio = video ? await video.getPrimaryPairableAudioTrack() : await input.getPrimaryAudioTrack();
     const keep = (track) => (track === video || track === audio ? {} : { discard: true });
@@ -175,7 +234,12 @@ async function describe(file) {
   const input = new mb.Input({ formats: mb.ALL_FORMATS, source: new mb.BlobSource(file) });
   try {
     const video = await input.getPrimaryVideoTrack();
-    return { duration: await input.computeDuration(), width: video?.displayWidth ?? null, height: video?.displayHeight ?? null };
+    return {
+      mp4: (await input.getFormat()) instanceof mb.IsobmffInputFormat,
+      duration: await input.computeDuration(),
+      width: video ? await video.getDisplayWidth() : null,
+      height: video ? await video.getDisplayHeight() : null,
+    };
   } catch {
     return {};
   } finally {
@@ -194,13 +258,14 @@ async function run(job, signal) {
     // 中止が仕上げの直前に届いたときも、中止として扱う（記録は中止なので、ファイルを残さない）。
     if (signal.aborted) throw new Canceled();
     const file = await dest.handle.getFile();
-    const facts = { ok: true, bytes: file.size, ...(await describe(file)) };
-    // ログインし直しを求める HTML などが 200 で返ってきても、動画として保存したことにしない。
-    if (job.kind === 'mp4' && !facts.width) throw new Error('取得した中身が動画（mp4）ではありませんでした');
-    if (dest.kind === 'folder') return { ...facts, folder: dest.folder, filename: dest.name };
+    const { mp4, ...facts } = await describe(file);
+    // ログインし直しを求める HTML や、拡張子だけ .mp4 の別形式（WebM など）を、mp4 として保存したことにしない。
+    if (job.kind === 'mp4' && !(mp4 && facts.width)) throw new Error('取得した中身が動画（mp4）ではありませんでした');
+    const result = { ok: true, bytes: file.size, ...facts };
+    if (dest.kind === 'folder') return { ...result, folder: dest.folder, filename: dest.name };
     const blobUrl = URL.createObjectURL(file);
     finished.set(job.id, blobUrl);
-    return { ...facts, blobUrl };
+    return { ...result, blobUrl };
   } catch (e) {
     if (dest?.writable) await dest.writable.abort().catch(() => {});
     if (dest?.discard) await dest.discard();

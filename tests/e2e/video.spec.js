@@ -319,12 +319,63 @@ test('続けて頼んだ保存は前の保存の後に順に進み、帯域が�
   expect(hls).toMatchObject({ width: 640, height: 360 });
 });
 
-test('動画の URL がログイン画面などの HTML を返したら、保存済みにせずファイルも残さない', async ({ sw, extPage, server }) => {
+for (const [mode, what] of [
+  ['html', 'ログイン画面などの HTML'],
+  ['ts', '拡張子だけ .mp4 の別形式の動画'],
+]) {
+  test(`mp4 の直リンクが${what}を返したら、保存済みにせずファイルも残さない`, async ({ sw, extPage, server }) => {
+    await chooseOpfsFolder(extPage);
+    const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4+${mode}`]);
+    await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.kind), { timeout: 15_000 }).toEqual(['mp4']);
+    await saveFirstMedia(sw, tabIds[0]);
+    await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['failed']);
+    expect((await videosInDb(extPage))[0].error.message).toBe('取得した中身が動画（mp4）ではありませんでした');
+    expect(await opfsFiles(extPage)).toEqual([]);
+  });
+}
+
+test('RESOLUTION の無いマスタープレイリストも保存でき、同じ URL を再読み込みすると前の文書で見つけた動画を外す', async ({ sw, extPage, server }) => {
   await chooseOpfsFolder(extPage);
-  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4+html`]);
-  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.kind), { timeout: 15_000 }).toEqual(['mp4']);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/nores`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const [before] = await mediaOf(sw, tabIds[0]);
+  await sw.evaluate((id) => chrome.tabs.reload(id), tabIds[0]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.id), { timeout: 15_000 }).not.toContain(before.id);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
   await saveFirstMedia(sw, tabIds[0]);
-  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['failed']);
-  expect((await videosInDb(extPage))[0].error.message).toBe('取得した中身が動画（mp4）ではありませんでした');
-  expect(await opfsFiles(extPage)).toEqual([]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
+  expect((await videosInDb(extPage))[0]).toMatchObject({ width: 640, height: 360 });
+});
+
+test('動画を保存している途中のブックマークとそのフォルダは消せない', async ({ sw, extPage, server }) => {
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/slow`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const id = await saveFirstMedia(sw, tabIds[0]);
+  const errors = await extPage.evaluate(async (videoId) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const video = await db.getVideo(videoId);
+    const folder = await db.createFolder({ name: '動画' });
+    await db.updateBookmark(video.bookmarkId, { folderId: folder.id });
+    const out = [];
+    for (const run of [() => db.deleteBookmark(video.bookmarkId), () => db.deleteFolder(folder.id)]) out.push(await run().then(() => 'deleted', (e) => e.name));
+    db.close();
+    return out;
+  }, id);
+  expect(errors).toEqual(['VideoBusyError', 'VideoBusyError']);
+  expect(await listBookmarks(extPage)).toHaveLength(1);
+  await sw.evaluate((videoId) => globalThis.pagemark.videos.cancel(videoId), id);
+});
+
+test('公開のページの動画を保存する間は、拡張から LAN 内への要求をブラウザの規則で止める', async ({ sw, server }) => {
+  const result = await sw.evaluate(async (url) => {
+    const tryFetch = () => fetch(url).then(() => 'ok', () => 'blocked');
+    await globalThis.pagemark.videos.setLanBlock(true);
+    // 転送の各段もこの規則を通るが、テストサーバーは公開のホストを用意できないので、直接の要求で確かめる。
+    const direct = await tryFetch();
+    await globalThis.pagemark.videos.setLanBlock(false);
+    const after = await tryFetch();
+    return { direct, after };
+  }, `${server.origin}/status/301`);
+  expect(result).toEqual({ direct: 'blocked', after: 'ok' });
 });

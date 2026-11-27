@@ -40,8 +40,8 @@ export async function inspectMedia({ url, kind }, { fetchText, fetchBytes }) {
     if (media.live) return refuse('live');
     for (const u of [...media.segmentUrls, ...media.mapUrls, ...media.keys.map((k) => k.url).filter(Boolean)]) hosts.add(hostOf(u));
     // AES-128 のときは初期化セグメントも暗号化されていることがあり、そのままでは中を読めない。
-    const clearMap = media.mapUrls[0] && !media.keys.some((k) => k.method === 'AES-128');
-    if (clearMap && hasEncryptedTracks(await fetchBytes(media.mapUrls[0]))) return refuse('drm');
+    const map = media.maps[0];
+    if (map && !media.keys.some((k) => k.method === 'AES-128') && hasEncryptedTracks(await fetchBytes(map.url, map.range))) return refuse('drm');
   }
 
   const duration = playlists[0].duration;
