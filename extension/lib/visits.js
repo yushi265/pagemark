@@ -1,15 +1,13 @@
 import { normalizeUrl, historySearchText } from './url.js';
 
-// 履歴の訪問は、webNavigation が知らせるナビゲーションの確定より数ミリ秒前に記録される。確定時刻ちょうどで切ると
-// 今回の訪問を「前回」と数えてしまうが、この幅をまとめて今回とみなすと幅の中にある直前の前回まで落とすので、いちばん近い 1 件だけを今回とする。
+// 履歴の訪問は、webNavigation が知らせるナビゲーションの確定より数ミリ秒前に記録される（応答の遅いページでも同じ）。
+// 確定時刻ちょうどで切ると今回の訪問を「前回」と数えてしまう。確定時刻にいちばん近い訪問を選ぶと、直後に別タブで開いた訪問を
+// 今回と取り違えるので、確定以前のこの幅でいちばん新しい訪問を今回とする。
 const SAME_NAVIGATION_MS = 50;
 
 function currentVisitCutoff(visitTimes, loadStartedAt) {
-  const distance = (t) => Math.abs(t - loadStartedAt);
-  const near = visitTimes.filter((t) => distance(t) <= SAME_NAVIGATION_MS);
-  if (near.length === 0) return loadStartedAt;
-  const current = near.reduce((best, t) => (distance(t) < distance(best) ? t : best));
-  return Math.min(loadStartedAt, current);
+  const own = visitTimes.filter((t) => t <= loadStartedAt && t >= loadStartedAt - SAME_NAVIGATION_MS);
+  return own.length > 0 ? Math.max(...own) : loadStartedAt;
 }
 
 export function aggregateVisits(visits, loadStartedAt) {
