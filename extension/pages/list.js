@@ -834,6 +834,16 @@ function setTagMessage(text, isError = false) {
 function renderTagManager() {
   const counts = tagCounts(state.bookmarks);
   const list = $('tag-manage-list');
+  // 別の画面の変更で描き直しても、書きかけの新しい名前と選んでいた統合先は残す。
+  const draftFor = (selector, id) => {
+    const el = list.querySelector(selector);
+    return el && el.closest('.tag-manage-row').dataset.id === id ? el.value : undefined;
+  };
+  const draftName = draftFor('.tag-rename-input', tagManager.editing);
+  const draftTarget = draftFor('.tag-merge-target', tagManager.merging);
+  const hadFocus = list.contains(document.activeElement);
+  if (!state.tags.some((t) => t.id === tagManager.editing)) tagManager.editing = null;
+  if (!state.tags.some((t) => t.id === tagManager.merging)) tagManager.merging = null;
   list.replaceChildren();
   if (state.tags.length === 0) {
     const li = document.createElement('li');
@@ -857,13 +867,13 @@ function renderTagManager() {
     if (tagManager.editing === tag.id) {
       const input = document.createElement('input');
       input.type = 'text';
-      input.value = tag.name;
+      input.value = draftName ?? tag.name;
       input.className = 'tag-rename-input';
       input.setAttribute('aria-label', `${tag.name} の新しい名前`);
       li.append(input, button('rename-save', '保存', 'primary'), button('cancel', 'キャンセル'));
       list.append(li);
-      input.focus();
-      input.select();
+      if (draftName === undefined || hadFocus) input.focus();
+      if (draftName === undefined) input.select();
       continue;
     }
     const name = document.createElement('span');
@@ -878,6 +888,7 @@ function renderTagManager() {
       select.className = 'tag-merge-target';
       select.setAttribute('aria-label', `${tag.name} の統合先`);
       for (const other of state.tags) if (other.id !== tag.id) select.append(new Option(other.name, other.id));
+      if (draftTarget && [...select.options].some((o) => o.value === draftTarget)) select.value = draftTarget;
       li.append(select, button('merge-run', '統合する', 'primary'), button('cancel', 'キャンセル'));
     } else {
       li.append(button('rename', '名前を変える'));

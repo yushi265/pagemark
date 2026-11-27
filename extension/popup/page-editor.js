@@ -13,6 +13,16 @@ export function createPageEditor({ db, onChange = () => {} }) {
   const state = { tabId: null, page: null, bookmark: null, favorite: false, thumbUrl: null, initial: null, shownTags: [], tagNames: new Map() };
   let seq = 0;
   let deleteArmedUntil = 0;
+  // タブを切り替えてから新しいページの内容がフォームに揃うまでの間に押された登録・削除は、
+  // 見えている前のページではなく切り替え先を対象にしてしまうので受け付けない。
+  let ready = false;
+
+  function lock() {
+    ready = false;
+    $('form').inert = true;
+    deleteArmedUntil = 0;
+    $('delete').textContent = '削除';
+  }
   const tagInput = new TagInput($('tags'));
 
   function showNotice(text, isError = false) {
@@ -71,6 +81,8 @@ export function createPageEditor({ db, onChange = () => {} }) {
     deleteArmedUntil = 0;
     $('form').dataset.mode = bm ? 'edit' : 'create';
     state.initial = currentFields();
+    ready = true;
+    $('form').inert = false;
 
     if (state.thumbUrl) URL.revokeObjectURL(state.thumbUrl);
     state.thumbUrl = null;
@@ -100,6 +112,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
   // タブを素早く切り替えると前のタブの読み込みが後から終わることがあるため、最後に始めた表示だけを画面に出す。
   async function show(tabId) {
     const mySeq = ++seq;
+    lock();
     state.tabId = tabId;
     state.initial = null;
     if (tabId === null) {
@@ -150,16 +163,24 @@ export function createPageEditor({ db, onChange = () => {} }) {
     );
   }
 
+  function restoreDraft(fields) {
+    $('title').value = fields.title;
+    $('folder').value = fields.folderId ?? '';
+    setFavorite(fields.favorite);
+    tagInput.names = fields.tags;
+  }
+
   async function submit(event) {
     event.preventDefault();
+    if (!ready) return;
     const button = $('submit');
     button.disabled = true;
     const mySeq = seq;
     const fields = currentFields();
+    const shown = state.bookmark;
     try {
-      if (state.bookmark) {
+      if (shown) {
         // 開いている間に一覧で変えた項目を古い値で書き戻さないよう、ここで変えた項目だけを保存する。
-        const shown = state.bookmark;
         const patch = {};
         if (fields.title !== state.initial.title) patch.title = fields.title;
         if (fields.folderId !== state.initial.folderId) patch.folderId = fields.folderId;
@@ -167,32 +188,37 @@ export function createPageEditor({ db, onChange = () => {} }) {
         const tags = tagChanges(state.shownTags, fields.tags);
         if (tags) patch.tags = tags;
         const updated = Object.keys(patch).length ? await db.updateBookmark(shown.id, patch, { expectedUrl: shown.url }) : shown;
+        await notifyDataChanged();
+        onChange();
         // 保存中に別のタブへ切り替わっていたら、その結果を今のタブのフォームに持ち込まない。
         if (mySeq !== seq) return;
         state.bookmark = updated;
         showNotice('保存しました');
-      } else {
-        button.textContent = '登録中…';
-        const result = await sendMessage({
-          type: 'register',
-          tabId: state.tabId,
-          expectedKey: state.page.key,
-          title: fields.title,
-          folderId: fields.folderId,
-          favorite: fields.favorite,
-          tags: fields.tags,
-        });
-        if (mySeq !== seq) {
-          await notifyDataChanged();
-          onChange();
-          return;
-        }
-        state.bookmark = result.bookmark;
-        showNotice(result.status === 'created' ? '登録しました' : '登録済みのページです。内容を編集できます。');
+        await renderForm(mySeq);
+        return;
       }
+      button.textContent = '登録中…';
+      const result = await sendMessage({
+        type: 'register',
+        tabId: state.tabId,
+        expectedKey: state.page.key,
+        title: fields.title,
+        folderId: fields.folderId,
+        favorite: fields.favorite,
+        tags: fields.tags,
+      });
       await notifyDataChanged();
       onChange();
-      if (mySeq === seq) await renderForm(mySeq);
+      if (mySeq !== seq) return;
+      state.bookmark = result.bookmark;
+      await renderForm(mySeq);
+      if (result.status === 'created') {
+        showNotice('登録しました');
+      } else {
+        // 入力している間にショートカットなどで先に登録されていた。入力を既存の内容で消さず、保存で反映できるようにする。
+        restoreDraft(fields);
+        showNotice('このページは先に登録されていました。入力した内容は「保存」で反映します。');
+      }
     } catch (e) {
       if (mySeq !== seq) return;
       showNotice(e.message, true);
@@ -204,7 +230,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
 
   // action popup ではネイティブの confirm() が環境によって出なかったり popup ごと閉じたりするため、2 度押しで確かめる。
   async function remove() {
-    if (!state.bookmark) return;
+    if (!ready || !state.bookmark) return;
     if (Date.now() > deleteArmedUntil) {
       deleteArmedUntil = Date.now() + 4000;
       $('delete').textContent = 'もう一度押すと削除';

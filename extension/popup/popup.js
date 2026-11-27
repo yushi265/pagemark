@@ -18,7 +18,12 @@ document.getElementById('open-list').addEventListener('click', async () => {
 
 async function load() {
   const editor = createPageEditor({ db: await PagemarkDb.open() });
-  await editor.show(await resolveTabId()).catch((e) => editor.showNotice(e.message, true));
+  await editor.show(await resolveTabId());
 }
 
-load();
+load().catch((e) => {
+  const notice = document.getElementById('notice');
+  notice.textContent = e.message;
+  notice.classList.add('error');
+  notice.hidden = false;
+});

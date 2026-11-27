@@ -283,3 +283,81 @@ test('サイドパネル：登録中に別のタブへ移っても、移った�
   const titles = (await listBookmarks(extPage)).map((b) => b.title).sort();
   expect(titles).toEqual(['A を直した', 'og ページ'].sort());
 });
+
+test('サイドパネル：入力中に同じページが先に登録されても、入力した内容を消さずに保存できる', async ({ context, sw, extensionId, extPage, server }) => {
+  const url = `${server.origin}/og`;
+  const { windowId } = await openWindowWith(sw, [url]);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'create');
+  await panel.locator('#title').fill('自分で付けた題');
+  await panel.locator('#tags .tag-text').fill('下書き');
+  // 別の経路（ショートカットなど）で先に登録される。
+  await seedBookmarks(extPage, { bookmarks: [{ title: '先に登録', url }] });
+  await panel.locator('#submit').click();
+  await expect(panel.locator('#notice')).toContainText('先に登録されていました');
+  await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
+  await expect(panel.locator('#title')).toHaveValue('自分で付けた題');
+  await expect(panel.locator('#tags .tag-chip')).toHaveText(['下書き×']);
+  await panel.locator('#submit').click();
+  await expect(panel.locator('#notice')).toHaveText('保存しました');
+  const [bm] = await listBookmarks(extPage);
+  expect(bm.title).toBe('自分で付けた題');
+  expect((await tagsByTitle(extPage))['自分で付けた題']).toEqual(['下書き']);
+});
+
+test('サイドパネル：タブの切り替え中に押した削除は、切り替え先のページを消さない', async ({ context, sw, extensionId, extPage, server }) => {
+  const a = `${server.origin}/article/A`;
+  const b = `${server.origin}/article/B`;
+  await seedBookmarks(extPage, { bookmarks: [{ title: 'A', url: a }, { title: 'B', url: b }] });
+  const { windowId, tabIds } = await openWindowWith(sw, [b, a]);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#title')).toHaveValue('A');
+  await panel.locator('#delete').click();
+  await expect(panel.locator('#delete')).toHaveText('もう一度押すと削除');
+  // 切り替え先のページ状態の取得を遅らせ、その間に前のフォームの削除を押す。
+  await panel.evaluate(() => {
+    const original = chrome.runtime.sendMessage.bind(chrome.runtime);
+    chrome.runtime.sendMessage = async (m) => {
+      if (m?.type === 'getPageState') await new Promise((r) => setTimeout(r, 800));
+      return original(m);
+    };
+  });
+  await sw.evaluate((id) => chrome.tabs.update(id, { active: true }), tabIds[0]);
+  await panel.waitForTimeout(100);
+  await panel.locator('#delete').evaluate((el) => el.click());
+  await expect(panel.locator('#title')).toHaveValue('B');
+  await expect(panel.locator('#delete')).toHaveText('削除');
+  expect((await listBookmarks(extPage)).map((x) => x.title).sort()).toEqual(['A', 'B']);
+});
+
+test('タグの管理：書きかけの名前と統合先は、別の画面の変更で描き直しても残る', async ({ context, extensionId, extPage }) => {
+  await seedBookmarks(extPage, sample());
+  const page = await openList(context, extensionId);
+  await page.locator('#manage-tags').click();
+  await manageRow(page, 'スパイス').locator('[data-action="rename"]').click();
+  await page.locator('.tag-rename-input').fill('香辛料（書きかけ）');
+  await seedBookmarks(extPage, { bookmarks: [{ title: '別画面で追加', url: 'https://other.example/', tags: ['新規'] }] });
+  await page.evaluate(() => window.pagemarkList.reloadData());
+  await expect(manageRow(page, '新規')).toHaveCount(1);
+  await expect(page.locator('.tag-rename-input')).toHaveValue('香辛料（書きかけ）');
+  await page.locator('.tag-manage-row [data-action="cancel"]').click();
+
+  await manageRow(page, '夕飯').locator('[data-action="merge"]').click();
+  await manageRow(page, '夕飯').locator('.tag-merge-target').selectOption({ label: '新規' });
+  await page.evaluate(() => window.pagemarkList.reloadData());
+  await expect(manageRow(page, '夕飯').locator('.tag-merge-target')).toHaveValue(await extPage.evaluate(async () => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    return (await (await PagemarkDb.open()).listTags()).find((t) => t.name === '新規').id;
+  }));
+});
+
+test('右クリックの「サイドパネルで開く」は、パネルを開けないときに一覧を開いて何も起きないままにしない', async ({ context, sw }) => {
+  const listPromise = context.waitForEvent('page', (p) => p.url().endsWith('/pages/list.html'));
+  // テストからの呼び出しは利用者の操作ではないので sidePanel.open() は断られ、代わりの動作になる。
+  const result = await sw.evaluate(async () => {
+    const [tab] = await chrome.tabs.query({});
+    return globalThis.pagemark.onMenuClicked({ menuItemId: 'pagemark-open-side-panel' }, tab);
+  });
+  expect(result).toBe('list');
+  await listPromise;
+});

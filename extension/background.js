@@ -250,6 +250,23 @@ export async function quickRegister(tab, { sidePanel = null } = {}) {
   }
 }
 
+// 起き抜けの Service Worker ではウィンドウの種類をまだ知らず、安全のためにパネルを開かない。そのときに何も起きないと
+// 押し損ねたのか分からないので、popup の設定なら popup を、そうでなければ一覧を開く。
+async function openSidePanelFromMenu(tab) {
+  const opened = openSidePanelIn(tab);
+  if (opened && (await opened)) return 'sidepanel';
+  if (toolbarOpens !== 'sidepanel') {
+    try {
+      await chrome.action.openPopup({ windowId: tab?.windowId });
+      return 'popup';
+    } catch {
+      // ウィンドウが前面にないなどで開けないときは、一覧で代わりにする。
+    }
+  }
+  await chrome.tabs.create({ url: chrome.runtime.getURL(LIST_PAGE), windowId: tab?.windowId });
+  return 'list';
+}
+
 function onCommand(command, tab) {
   if (command === 'register-page') return quickRegister(tab, { sidePanel: toolbarOpens === 'sidepanel' ? openSidePanelIn(tab) : null });
   return undefined;
@@ -259,7 +276,7 @@ function onMenuClicked(info, tab) {
   if (info.menuItemId === MENU_REGISTER) return quickRegister(tab, { sidePanel: toolbarOpens === 'sidepanel' ? openSidePanelIn(tab) : null });
   if (info.menuItemId === MENU_OPEN_LIST) return chrome.tabs.create({ url: chrome.runtime.getURL(LIST_PAGE) });
   // ポップアップの設定でも、右クリックからはサイドパネルを開けるようにしておく。
-  if (info.menuItemId === MENU_OPEN_SIDE_PANEL) return openSidePanelIn(tab);
+  if (info.menuItemId === MENU_OPEN_SIDE_PANEL) return openSidePanelFromMenu(tab);
   return undefined;
 }
 
