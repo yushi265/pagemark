@@ -23,7 +23,9 @@ test(`${COUNT.toLocaleString()} 件でも一覧の表示・スクロール・検
     const folder = await db.createFolder({ name: '大量' });
     for (let i = 0; i < count; i++) {
       const w = words[i % words.length];
-      const text = `${w}についての記事 ${i}。`.repeat(60) + `固有語${i}番`;
+      // 1 割は上限近い大きな本文にして、検索で本文を読み直す最悪の場合も測る。
+      const repeat = i % 10 === 0 ? 3600 : 60;
+      const text = `${w}についての記事 ${i}。`.repeat(repeat) + `固有語${i}番`;
       const rec = await db.addBookmark(
         { url: `https://site${i % 50}.example/articles/${i}`, title: `${w} の記事 #${i}`, folderId: i % 3 === 0 ? folder.id : null, favorite: i % 10 === 0, createdAt: Date.now() - i * 60_000 },
         { text, thumb: { blob: thumbs[i % thumbs.length], kind: 'og-image', width: 480, height: 270 } },
@@ -83,6 +85,9 @@ test(`${COUNT.toLocaleString()} 件でも一覧の表示・スクロール・検
   await page.locator('#search').fill('東京');
   await expect(page.locator('#status')).toHaveText('250 件（全フォルダから検索）');
   const broadSearchMs = Number(await page.locator('body').getAttribute('data-search-ms'));
+  await page.locator('#search').fill('についての記事');
+  await expect(page.locator('#status')).toHaveText(`${COUNT.toLocaleString()} 件（全フォルダから検索）`, { timeout: 30_000 });
+  const worstSearchMs = Number(await page.locator('body').getAttribute('data-search-ms'));
 
   const result = {
     count: COUNT,
@@ -98,6 +103,7 @@ test(`${COUNT.toLocaleString()} 件でも一覧の表示・スクロール・検
     searchRareTermUiMs: searchUiMs,
     searchRareTermWorkerMs: searchWorkerMs,
     searchCommonTermWorkerMs: broadSearchMs,
+    searchAllMatchLongTermWorkerMs: worstSearchMs,
   };
   console.log(JSON.stringify(result, null, 2));
   await mkdir('test-results', { recursive: true });

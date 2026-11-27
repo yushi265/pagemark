@@ -70,6 +70,15 @@ describe('searchBookmarks', () => {
     expect(new Set(await searchBookmarks(db, '寺'))).toEqual(new Set([ids.kyoto]));
   });
 
+  it('取り消された検索は結果を返さない', async () => {
+    expect(await searchBookmarks(db, '東京タワー', { isCancelled: () => true })).toEqual([]);
+  });
+
+  it('2 文字の語は本文を読み直さずに索引だけで答える', async () => {
+    await db.idb.clear('texts');
+    expect(await searchBookmarks(db, 'ツリ')).toEqual([ids.tokyo]);
+  });
+
   it('空の検索は null（絞り込みなし）', async () => {
     expect(await searchBookmarks(db, '   ')).toBeNull();
   });

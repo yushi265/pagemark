@@ -19,15 +19,15 @@ function base64ToBlob(data, type) {
   return new Blob([bytes], { type });
 }
 
-// 数千件・サムネイル込みだと 1 つの巨大な文字列にすると重いので、件ごとの断片を Blob に連ねる。
+// 数千件・サムネイル込みを 1 つの文字列や文字列の配列で持つとメモリを圧迫するため、件ごとに Blob にして連ねる（大きな Blob はブラウザがディスクへ逃がせる）。
 export async function exportData(db, { now = Date.now() } = {}) {
-  const folders = await db.listFolders();
+  const { folders, bookmarks } = await db.snapshotIndex();
   const parts = [
     `{"format":${JSON.stringify(EXPORT_FORMAT)},"version":${EXPORT_VERSION},"exportedAt":${JSON.stringify(new Date(now).toISOString())},`,
     `"folders":${JSON.stringify(folders)},"bookmarks":[`,
   ];
   let count = 0;
-  for await (const { record, text, thumb, link } of db.iterateBookmarkEntries()) {
+  for await (const { record, text, thumb, link } of db.iterateBookmarkEntries(bookmarks)) {
     const item = {
       ...record,
       text,
@@ -36,7 +36,7 @@ export async function exportData(db, { now = Date.now() } = {}) {
         : null,
       linkCheck: link ? { ...link, id: undefined } : null,
     };
-    parts.push(`${count > 0 ? ',' : ''}${JSON.stringify(item)}`);
+    parts.push(new Blob([`${count > 0 ? ',' : ''}${JSON.stringify(item)}`]));
     count += 1;
   }
   parts.push(']}');
@@ -49,6 +49,29 @@ function str(v) {
 
 function num(v, fallback) {
   return Number.isFinite(v) ? v : fallback;
+}
+
+const MAX_TIME = 8.64e15;
+
+function time(v, fallback) {
+  return Number.isFinite(v) && Math.abs(v) <= MAX_TIME ? v : fallback;
+}
+
+// 親をたどって循環するフォルダはルートから見えず、たどる処理も止まらなくなるため、循環を作る親子関係は切る。
+function breakCycles(folders) {
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  for (const f of folders) {
+    const seen = new Set([f.id]);
+    let cur = f.parentId ? byId.get(f.parentId) : null;
+    while (cur) {
+      if (seen.has(cur.id)) {
+        f.parentId = null;
+        break;
+      }
+      seen.add(cur.id);
+      cur = cur.parentId ? byId.get(cur.parentId) : null;
+    }
+  }
 }
 
 export function parseExport(json) {
@@ -64,10 +87,13 @@ export function parseExport(json) {
 
   const folders = data.folders.map((f) => {
     if (typeof f?.id !== 'string' || !str(f.name).trim()) throw new ValidationError('フォルダのデータが壊れています');
-    return { id: f.id, name: f.name.trim(), parentId: typeof f.parentId === 'string' ? f.parentId : null, createdAt: num(f.createdAt, Date.now()) };
+    return { id: f.id, name: f.name.trim(), parentId: typeof f.parentId === 'string' ? f.parentId : null, createdAt: time(f.createdAt, Date.now()) };
   });
   const folderIds = new Set(folders.map((f) => f.id));
+  if (folderIds.size !== folders.length) throw new ValidationError('同じ ID のフォルダが複数あります');
   for (const f of folders) if (f.parentId && !folderIds.has(f.parentId)) f.parentId = null;
+  breakCycles(folders);
+  const bookmarkIds = new Set();
 
   const entries = [];
   const invalid = [];
@@ -75,19 +101,21 @@ export function parseExport(json) {
     let record;
     try {
       record = buildBookmarkRecord({
-        id: typeof b?.id === 'string' ? b.id : undefined,
+        // 同じ ID が重なると後の項目が前の項目を上書きし、付随データが別ページのものになるため振り直す。
+        id: typeof b?.id === 'string' && !bookmarkIds.has(b.id) ? b.id : crypto.randomUUID(),
         url: str(b?.url),
         title: str(b?.title),
         siteName: str(b?.siteName),
         folderId: typeof b?.folderId === 'string' && folderIds.has(b.folderId) ? b.folderId : null,
         favorite: b?.favorite === true,
-        createdAt: num(b?.createdAt, Date.now()),
-        updatedAt: num(b?.updatedAt, Date.now()),
+        createdAt: time(b?.createdAt, Date.now()),
+        updatedAt: time(b?.updatedAt, Date.now()),
       }, { thumbKind: b?.thumbnail ? str(b.thumbnail.kind) || null : null });
     } catch {
       invalid.push(str(b?.url) || '(URL なし)');
       continue;
     }
+    bookmarkIds.add(record.id);
     let thumb = null;
     if (b.thumbnail && typeof b.thumbnail.data === 'string') {
       try {
@@ -104,7 +132,7 @@ export function parseExport(json) {
       record.thumbKind = null;
     }
     const lc = b.linkCheck;
-    const link = lc && typeof lc.state === 'string' && Number.isFinite(lc.checkedAt)
+    const link = lc && typeof lc.state === 'string' && Number.isFinite(lc.checkedAt) && Math.abs(lc.checkedAt) <= MAX_TIME
       ? { state: lc.state, status: num(lc.status, null), location: typeof lc.location === 'string' ? lc.location : null, method: str(lc.method), checkedAt: lc.checkedAt }
       : null;
     entries.push({ record, text: truncateUtf8(str(b.text), MAX_TEXT_BYTES), thumb, link });

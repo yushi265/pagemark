@@ -68,6 +68,16 @@ test.describe('登録の 3 経路', () => {
     await expect(popup2.locator('#title')).toHaveValue('og ページ（popup で登録）');
     await expect(popup2.locator('#notice')).toContainText('登録済み');
     expect(await listBookmarks(extPage)).toHaveLength(1);
+
+    // 削除は 2 度押しで確かめる。
+    await popup2.locator('#delete').click();
+    await expect(popup2.locator('#delete')).toHaveText('もう一度押すと削除');
+    expect(await listBookmarks(extPage)).toHaveLength(1);
+    await popup2.locator('#delete').click();
+    await expect(popup2.locator('#notice')).toHaveText('削除しました');
+    await expect(popup2.locator('#form')).toHaveAttribute('data-mode', 'create');
+    expect(await listBookmarks(extPage)).toHaveLength(0);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId2)).not.toContain('登録済み');
   });
 
   test('ショートカット（commands のハンドラを直接呼ぶ）で登録し、重複は既存を開く', async ({ context, sw, server, extPage }) => {

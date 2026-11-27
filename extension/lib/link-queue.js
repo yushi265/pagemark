@@ -1,7 +1,9 @@
-import { LINK_CONCURRENCY } from './link-status.js';
+import { LINK_CONCURRENCY, LINK_FRESH_MS } from './link-status.js';
 
 export class LinkCheckQueue {
-  constructor({ check, onStart = () => {}, onResult = () => {}, concurrency = LINK_CONCURRENCY }) {
+  constructor({ check, onStart = () => {}, onResult = () => {}, concurrency = LINK_CONCURRENCY, freshMs = LINK_FRESH_MS, now = () => Date.now() }) {
+    this.freshMs = freshMs;
+    this.now = now;
     this.check = check;
     this.onStart = onStart;
     this.onResult = onResult;
@@ -10,13 +12,19 @@ export class LinkCheckQueue {
     this.background = [];
     this.queued = new Set();
     this.running = new Set();
-    this.done = new Set();
+    this.done = new Map();
     this.idleWaiters = [];
   }
 
-  // 見えているカードを先に確かめたいので、後から見えたものも待ち行列の先頭へ割り込ませる。
+  // 結果を保存できなかった項目を描画のたびに確かめ直さないよう、確かめた時刻を覚えて鮮度の期限まで並べない。
+  recentlyDone(id) {
+    const at = this.done.get(id);
+    return at !== undefined && this.now() - at < this.freshMs;
+  }
+
+  // 末尾に足すだけだと、先に積んだ見えないカードの確認が終わるまで見えているカードが待たされる。
   prioritize(items) {
-    const fresh = items.filter((it) => !this.running.has(it.id) && !this.done.has(it.id));
+    const fresh = items.filter((it) => !this.running.has(it.id) && !this.recentlyDone(it.id));
     const ids = new Set(fresh.map((it) => it.id));
     this.urgent = [...fresh, ...this.urgent.filter((it) => !ids.has(it.id))];
     this.background = this.background.filter((it) => !ids.has(it.id));
@@ -26,7 +34,7 @@ export class LinkCheckQueue {
 
   enqueue(items) {
     for (const it of items) {
-      if (this.queued.has(it.id) || this.running.has(it.id) || this.done.has(it.id)) continue;
+      if (this.queued.has(it.id) || this.running.has(it.id) || this.recentlyDone(it.id)) continue;
       this.queued.add(it.id);
       this.background.push(it);
     }
@@ -61,7 +69,7 @@ export class LinkCheckQueue {
         )
         .finally(() => {
           this.running.delete(item.id);
-          this.done.add(item.id);
+          this.done.set(item.id, this.now());
           this.pump();
           if (this.size === 0) for (const resolve of this.idleWaiters.splice(0)) resolve();
         });

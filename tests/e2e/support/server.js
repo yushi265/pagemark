@@ -18,9 +18,6 @@ function listen(server) {
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
 }
 
-/**
- * 2 つのオリジンを立てる。main はテストページ、cdn はクロスオリジン動画（CORS ヘッダなし）用。
- */
 export async function startServers() {
   const state = { video: null, counts: new Map() };
   const cdn = createServer((req, res) => {
@@ -158,7 +155,6 @@ export async function startServers() {
   });
   const mainPort = await listen(main);
 
-  // 「つながらない」用に、いったん確保してすぐ閉じたポート。
   const probe = createServer();
   const deadPort = await listen(probe);
   await new Promise((r) => probe.close(r));

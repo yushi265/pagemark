@@ -84,6 +84,35 @@ describe('JSON 書き出し・読み込み', () => {
     expect(() => parseExport({ format: 'pagemark', version: 99, folders: [], bookmarks: [] })).toThrow(ValidationError);
   });
 
+  it('循環するフォルダの親子関係は切り、重複するブックマーク ID は振り直し、扱えない日時は今にする', () => {
+    const parsed = parseExport({
+      format: 'pagemark',
+      version: 1,
+      folders: [
+        { id: 'a', name: 'A', parentId: 'b' },
+        { id: 'b', name: 'B', parentId: 'a' },
+        { id: 'c', name: 'C', parentId: 'c' },
+      ],
+      bookmarks: [
+        { id: 'x', url: 'https://one.example/', title: '1', createdAt: 1e20 },
+        { id: 'x', url: 'https://two.example/', title: '2' },
+      ],
+    });
+    const parents = Object.fromEntries(parsed.folders.map((f) => [f.id, f.parentId]));
+    expect(parents.c).toBeNull();
+    expect(parents.a === null || parents.b === null).toBe(true);
+    const [one, two] = parsed.entries.map((e) => e.record);
+    expect(one.id).toBe('x');
+    expect(two.id).not.toBe('x');
+    expect(Math.abs(one.createdAt - Date.now())).toBeLessThan(5000);
+  });
+
+  it('同じ ID のフォルダが複数あるファイルは読まない', () => {
+    expect(() =>
+      parseExport({ format: 'pagemark', version: 1, folders: [{ id: 'a', name: 'A' }, { id: 'a', name: 'B' }], bookmarks: [] }),
+    ).toThrow(ValidationError);
+  });
+
   it('URL が不正な項目だけ飛ばし、存在しないフォルダ参照はフォルダなしにする', () => {
     const parsed = parseExport({
       format: 'pagemark',

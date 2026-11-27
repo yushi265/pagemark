@@ -9,24 +9,36 @@ export const PLAN_DEADLINE_MS = 15_000;
 const MAX_NETWORK_STEPS = 6;
 
 // 応答ヘッダだけ返して本文を止めるサーバーで固まらないよう、本文の読み取りまでを同じタイマーで打ち切る。
-async function fetchWithin(url, ms, read) {
+// Content-Length は省略や圧縮で当てにならないため、読みながら数えて上限で止める。
+async function fetchBytes(url, ms, { followRedirects = true } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), Math.max(1, ms));
   try {
-    const res = await fetch(url, { credentials: 'omit', signal: controller.signal });
+    const res = await fetch(url, {
+      credentials: 'omit',
+      signal: controller.signal,
+      redirect: followRedirects ? 'follow' : 'manual',
+    });
+    if (res.type === 'opaqueredirect') throw new Error('redirect refused');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const length = Number(res.headers.get('content-length'));
-    if (length > MAX_IMAGE_BYTES) throw new Error('response too large');
-    return await read(res);
+    if (!res.body) return new Blob([], { type: res.headers.get('content-type') ?? '' });
+    const reader = res.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_IMAGE_BYTES) {
+        controller.abort();
+        throw new Error('response too large');
+      }
+      chunks.push(value);
+    }
+    return new Blob(chunks, { type: res.headers.get('content-type') ?? '' });
   } finally {
     clearTimeout(timer);
   }
-}
-
-async function fetchBlob(url, ms) {
-  const blob = await fetchWithin(url, ms, (res) => res.blob());
-  if (blob.size > MAX_IMAGE_BYTES) throw new Error('response too large');
-  return blob;
 }
 
 export async function encodeThumbnail(source, { crop = null, minSize = MIN_SOURCE_SIZE } = {}) {
@@ -54,16 +66,22 @@ export async function encodeThumbnail(source, { crop = null, minSize = MIN_SOURC
 
 // ページが指定した URL を拡張の権限で取りに行くと、ページ自身からは届かない LAN 内の機器へ要求を送らせられてしまう。
 // 社内サイトなどページ自体がプライベートな場所にあるときだけ、同じくプライベートな画像を許す。
+// 拡張の fetch ではリダイレクト先（Location）を送信前に検査できないため、公開ページの指定した URL は転送を追わない。
 export function assertFetchable(url, pageUrl) {
   const target = new URL(url);
-  if (target.protocol === 'data:') return;
+  if (target.protocol === 'data:') return { followRedirects: true };
   if (target.protocol !== 'http:' && target.protocol !== 'https:') throw new Error('unsupported scheme');
-  if (isPrivateHost(target.hostname) && !isPrivateHost(hostnameOf(pageUrl))) throw new Error('private address');
+  const pagePrivate = isPrivateHost(hostnameOf(pageUrl));
+  if (isPrivateHost(target.hostname) && !pagePrivate) throw new Error('private address');
+  return { followRedirects: pagePrivate };
+}
+
+async function fetchFromPage(url, ctx) {
+  return fetchBytes(url, ctx.remaining(), assertFetchable(url, ctx.pageUrl));
 }
 
 async function fromImageUrl(url, ctx) {
-  assertFetchable(url, ctx.pageUrl);
-  return encodeThumbnail(await fetchBlob(url, ctx.remaining()));
+  return encodeThumbnail(await fetchFromPage(url, ctx));
 }
 
 async function runStep(step, ctx) {
@@ -71,15 +89,19 @@ async function runStep(step, ctx) {
     case 'image':
       return fromImageUrl(step.url, ctx);
     case 'oembed': {
-      assertFetchable(step.endpoint, ctx.pageUrl);
-      const data = await fetchWithin(step.endpoint, ctx.remaining(), (res) => res.json());
+      let data;
+      try {
+        data = JSON.parse(await (await fetchFromPage(step.endpoint, ctx)).text());
+      } catch (e) {
+        throw new Error(`oEmbed: ${e.message}`);
+      }
       // WordPress などは記事ごとに oEmbed を出しており、動画でないページの画像まで動画扱いで優先してしまうため video 型だけ使う。
       if (data?.type !== 'video') throw new Error(`oEmbed type ${data?.type}`);
       if (typeof data.thumbnail_url !== 'string') throw new Error('no thumbnail_url');
       return fromImageUrl(new URL(data.thumbnail_url, step.endpoint).href, ctx);
     }
     case 'video-frame': {
-      if (step.frame.dataUrl) return encodeThumbnail(await fetchBlob(step.frame.dataUrl, ctx.remaining()));
+      if (step.frame.dataUrl) return encodeThumbnail(await fetchBytes(step.frame.dataUrl, ctx.remaining()));
       if (!ctx.screenshot || !step.frame.rect || !ctx.viewport?.width) throw new Error('no screenshot to crop');
       const bitmap = await createImageBitmap(ctx.screenshot);
       try {
@@ -97,7 +119,7 @@ async function runStep(step, ctx) {
       return encodeThumbnail(ctx.screenshot);
     case 'favicon':
       if (!ctx.faviconUrl) throw new Error('no favicon url');
-      return encodeThumbnail(await fetchBlob(ctx.faviconUrl, FETCH_TIMEOUT_MS), { minSize: 1 });
+      return encodeThumbnail(await fetchBytes(ctx.faviconUrl, FETCH_TIMEOUT_MS), { minSize: 1 });
     default:
       throw new Error(`unknown step ${step.type}`);
   }

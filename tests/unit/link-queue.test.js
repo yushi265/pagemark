@@ -67,3 +67,20 @@ describe('LinkCheckQueue', () => {
     expect(results).toEqual(expect.arrayContaining([['x', null, 'boom'], ['y', 'ok', null]]));
   });
 });
+
+describe('LinkCheckQueue の鮮度', () => {
+  it('確かめてから鮮度の期限を過ぎたものは並べ直せる', async () => {
+    let t = 0;
+    const seen = [];
+    const q = new LinkCheckQueue({ check: async (it) => seen.push(it.id), freshMs: 1000, now: () => t });
+    q.enqueue([{ id: 'a' }]);
+    await q.whenIdle();
+    t = 999;
+    q.enqueue([{ id: 'a' }]);
+    await q.whenIdle();
+    t = 1000;
+    q.prioritize([{ id: 'a' }]);
+    await q.whenIdle();
+    expect(seen).toEqual(['a', 'a']);
+  });
+});

@@ -34,9 +34,17 @@ export async function checkLink(url, { timeoutMs = LINK_TIMEOUT_MS, fetchImpl = 
     }
     // HEAD を拒否・誤応答するサーバーが多いので、成功以外は GET で確かめ直す。
     if (!res || !res.ok) {
+      const head = res;
       method = 'GET';
-      res = await fetchImpl(url, { ...init, method: 'GET' });
-      res.body?.cancel().catch(() => {});
+      try {
+        res = await fetchImpl(url, { ...init, method: 'GET' });
+        res.body?.cancel().catch(() => {});
+      } catch (e) {
+        // GET だけ切断するサーバーで、HEAD で得た 404 や 5xx を「つながらない」に塗り替えない。
+        if (controller.signal.aborted || !head) throw e;
+        method = 'HEAD';
+        res = head;
+      }
     }
     return {
       ...classifyLinkResult({ originalUrl: url, status: res.status, finalUrl: res.url, redirected: res.redirected }),

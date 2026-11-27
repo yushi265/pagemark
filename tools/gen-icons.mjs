@@ -1,4 +1,4 @@
-// 拡張のアイコン PNG を生成する。画像編集ツールや依存パッケージを増やさないため、zlib だけで PNG を書く。
+// 画像編集ツールや依存パッケージを増やさないため、zlib だけで PNG を書く。
 import { deflateSync } from 'node:zlib';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';

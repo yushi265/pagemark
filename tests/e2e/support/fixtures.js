@@ -90,7 +90,6 @@ export function closeTo(actual, expected, tolerance = 24) {
   return actual.every((v, i) => Math.abs(v - expected[i]) <= tolerance);
 }
 
-// 一覧ページ用のダミーデータを拡張の DB へ直接入れる。サムネイルは色付きの WebP を生成する。
 export async function seedBookmarks(extPage, { folders = [], bookmarks = [] }) {
   return extPage.evaluate(async ({ folders, bookmarks }) => {
     const { PagemarkDb } = await import('/lib/db.js');

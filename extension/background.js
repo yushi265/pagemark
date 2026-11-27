@@ -99,6 +99,11 @@ async function refreshAllTabs(options) {
   await Promise.all(tabs.map((t) => refreshTab(t.id, options)));
 }
 
+// 開いている一覧ページへ知らせる。Service Worker 自身の onMessage には届かないので、受け手がいなければ失敗して構わない。
+function broadcastDataChanged() {
+  chrome.runtime.sendMessage({ type: 'dataChanged' }).catch(() => {});
+}
+
 async function flashBadge(tabId, text, color) {
   try {
     await chrome.action.setBadgeBackgroundColor({ tabId, color });
@@ -134,7 +139,10 @@ export async function quickRegister(tab) {
   try {
     const result = await registerTab(await getDb(), target);
     await refreshTab(target.id);
-    if (result.status === 'created') await flashBadge(target.id, '✓', '#15803d');
+    if (result.status === 'created') {
+      await flashBadge(target.id, '✓', '#15803d');
+      broadcastDataChanged();
+    }
     const opened = await openEditor(target, result);
     return { status: result.status, bookmarkId: result.bookmark.id, opened, thumbAttempts: result.thumbAttempts };
   } catch (e) {
@@ -201,6 +209,17 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   chrome.storage.session.remove([loadKey(tabId), noticeKey(tabId)]);
 });
 
+// プリレンダーなどでタブが差し替わると新しい ID には読み込み時刻もバッジもないため、引き継いで描き直す。
+chrome.tabs.onReplaced.addListener(async (addedTabId, removedTabId) => {
+  const stored = await chrome.storage.session.get(loadKey(removedTabId));
+  const load = stored[loadKey(removedTabId)];
+  if (load) await chrome.storage.session.set({ [loadKey(addedTabId)]: load });
+  await chrome.storage.session.remove([loadKey(removedTabId), noticeKey(removedTabId)]);
+  refreshSeq.delete(removedTabId);
+  visitsCache.delete(removedTabId);
+  await refreshTab(addedTabId);
+});
+
 chrome.commands.onCommand.addListener(onCommand);
 chrome.contextMenus.onClicked.addListener(onMenuClicked);
 
@@ -213,5 +232,5 @@ chrome.runtime.onInstalled.addListener(async () => {
 
 chrome.runtime.onStartup.addListener(() => refreshAllTabs());
 
-// E2E テストからショートカットとコンテキストメニューの処理を呼ぶための入口。ブラウザ UI のキー操作やメニューは自動化できない。
+// ブラウザ UI のショートカットや右クリックメニューは自動操作できないため、E2E テストからは同じハンドラを直接呼ぶ。
 globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab };

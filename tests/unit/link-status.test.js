@@ -92,6 +92,14 @@ describe('checkLink（ローカルサーバー）', () => {
     expect(await checkLink(`${base}/head-not-allowed`)).toMatchObject({ state: 'ok', method: 'GET' });
   });
 
+  it('HEAD が 404 で GET が切断されたら、HEAD の結果で判定する', async () => {
+    const fetchImpl = async (u, init) => {
+      if (init.method === 'HEAD') return new Response(null, { status: 404 });
+      throw new TypeError('socket hang up');
+    };
+    expect(await checkLink('https://x.example/', { fetchImpl })).toMatchObject({ state: 'not_found', status: 404, method: 'HEAD' });
+  });
+
   it('つながらないと unreachable', async () => {
     const probe = createServer();
     await new Promise((r) => probe.listen(0, '127.0.0.1', r));

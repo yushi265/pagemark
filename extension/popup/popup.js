@@ -143,9 +143,21 @@ async function submit(event) {
   }
 }
 
+let deleteArmedUntil = 0;
+
+// action popup ではネイティブの confirm() が環境によって出なかったり popup ごと閉じたりするため、2 度押しで確かめる。
 async function remove() {
   if (!state.bookmark) return;
-  if (!confirm(`「${state.bookmark.title}」を削除しますか？`)) return;
+  if (Date.now() > deleteArmedUntil) {
+    deleteArmedUntil = Date.now() + 4000;
+    $('delete').textContent = 'もう一度押すと削除';
+    setTimeout(() => {
+      if (Date.now() > deleteArmedUntil) $('delete').textContent = '削除';
+    }, 4100);
+    return;
+  }
+  deleteArmedUntil = 0;
+  $('delete').textContent = '削除';
   try {
     await db.deleteBookmark(state.bookmark.id);
     state.bookmark = null;

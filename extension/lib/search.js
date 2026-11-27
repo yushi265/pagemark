@@ -34,24 +34,32 @@ function score(terms, record) {
 }
 
 // bigram の積集合だけでは「東京」「京都」を含む文書が「東京都」に当たるような誤検出が残るため、本文で必ず確かめる。
-export async function searchBookmarks(db, query) {
+export async function searchBookmarks(db, query, { isCancelled = () => false } = {}) {
   const terms = parseQuery(query);
   if (terms.length === 0) return null;
   const candidates = await candidateIds(db.idb, terms);
-  if (candidates.size === 0) return [];
+  if (candidates.size === 0 || isCancelled()) return [];
+  // 2 文字以下の語は索引の unigram / bigram そのものなので、本文を読み直さなくても一致が確定する。
+  const exact = terms.every((t) => Array.from(t).length <= 2);
   const tx = db.idb.transaction(['bookmarks', 'texts']);
   const bookmarks = tx.objectStore('bookmarks');
   const texts = tx.objectStore('texts');
   const hits = [];
   await Promise.all(
     [...candidates].map(async (id) => {
+      if (exact) {
+        const record = await bookmarks.get(id);
+        if (record) hits.push({ id, score: score(terms, record), createdAt: record.createdAt });
+        return;
+      }
       const [record, text] = await Promise.all([bookmarks.get(id), texts.get(id)]);
-      if (!record) return;
+      if (!record || isCancelled()) return;
       const hay = searchableText({ ...record, text: text?.text ?? '' });
       if (terms.every((t) => hay.includes(t))) hits.push({ id, score: score(terms, record), createdAt: record.createdAt });
     }),
   );
   await tx.done;
+  if (isCancelled()) return [];
   hits.sort((a, b) => b.score - a.score || b.createdAt - a.createdAt);
   return hits.map((h) => h.id);
 }

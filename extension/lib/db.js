@@ -106,7 +106,6 @@ export class PagemarkDb {
     this.idb.close();
   }
 
-  // ---- folders ----
 
   listFolders() {
     return this.idb.getAll('folders');
@@ -188,7 +187,6 @@ export class PagemarkDb {
     return { folderIds: ids, bookmarkIds: deletedBookmarkIds };
   }
 
-  // ---- bookmarks ----
 
   listBookmarks() {
     return this.idb.getAll('bookmarks');
@@ -264,7 +262,6 @@ export class PagemarkDb {
     return (await this.idb.get('texts', id))?.text ?? '';
   }
 
-  // ---- link checks ----
 
   async putLinkCheck(id, result) {
     const tx = this.idb.transaction(['bookmarks', 'links'], 'readwrite');
@@ -286,7 +283,6 @@ export class PagemarkDb {
     return this.idb.getAll('links');
   }
 
-  // ---- bulk ----
 
   // 件数が多くてもチャンクに分けないのは、replace の途中で失敗したときに元のデータを失わないため。
   async importRecords({ folders, entries }, mode) {
@@ -329,18 +325,25 @@ export class PagemarkDb {
     }
   }
 
-  async *iterateBookmarkEntries() {
-    const ids = await this.idb.getAllKeys('bookmarks');
-    for (const id of ids) {
-      const tx = this.idb.transaction(['bookmarks', 'texts', 'thumbs', 'links']);
-      const [record, text, thumb, link] = await Promise.all([
-        tx.objectStore('bookmarks').get(id),
-        tx.objectStore('texts').get(id),
-        tx.objectStore('thumbs').get(id),
-        tx.objectStore('links').get(id),
+  // フォルダとブックマークを別々に読むと、その間の移動で書き出しが存在しないフォルダを指しうるため、同じ読み取りで揃える。
+  async snapshotIndex() {
+    const tx = this.idb.transaction(['folders', 'bookmarks']);
+    const [folders, bookmarks] = await Promise.all([tx.objectStore('folders').getAll(), tx.objectStore('bookmarks').getAll()]);
+    await tx.done;
+    return { folders, bookmarks };
+  }
+
+  // 数千件のサムネイルを 1 度に読むとメモリを圧迫するため、本文・サムネイル・確認結果は 1 件ずつ読む。
+  async *iterateBookmarkEntries(records) {
+    for (const record of records) {
+      const tx = this.idb.transaction(['texts', 'thumbs', 'links']);
+      const [text, thumb, link] = await Promise.all([
+        tx.objectStore('texts').get(record.id),
+        tx.objectStore('thumbs').get(record.id),
+        tx.objectStore('links').get(record.id),
       ]);
       await tx.done;
-      if (record) yield { record, text: text?.text ?? '', thumb: thumb ?? null, link: link ?? null };
+      yield { record, text: text?.text ?? '', thumb: thumb ?? null, link: link ?? null };
     }
   }
 

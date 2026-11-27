@@ -60,7 +60,6 @@ function setStatus(text) {
   $('status').textContent = text;
 }
 
-// ---- thumbnails ----
 
 const thumbCache = new Map();
 const thumbLoading = new Map();
@@ -73,18 +72,20 @@ async function thumbUrlFor(id) {
     return url;
   }
   if (!thumbLoading.has(id)) {
-    thumbLoading.set(
-      id,
-      state.db
-        .getThumb(id)
-        .then((thumb) => {
-          const url = thumb?.blob ? URL.createObjectURL(thumb.blob) : null;
-          thumbCache.set(id, url);
-          evictThumbs();
-          return url;
-        })
-        .finally(() => thumbLoading.delete(id)),
-    );
+    const pending = state.db
+      .getThumb(id)
+      .then((thumb) => {
+        // 読み込み中に消された・差し替えられたブックマークの URL を残すと、解放されないまま古い画像が出る。
+        if (thumbLoading.get(id) !== pending) return null;
+        const url = thumb?.blob ? URL.createObjectURL(thumb.blob) : null;
+        thumbCache.set(id, url);
+        evictThumbs();
+        return url;
+      })
+      .finally(() => {
+        if (thumbLoading.get(id) === pending) thumbLoading.delete(id);
+      });
+    thumbLoading.set(id, pending);
   }
   return thumbLoading.get(id);
 }
@@ -100,12 +101,12 @@ function evictThumbs() {
 }
 
 function dropThumb(id) {
+  thumbLoading.delete(id);
   const url = thumbCache.get(id);
   if (url) URL.revokeObjectURL(url);
   thumbCache.delete(id);
 }
 
-// ---- cards ----
 
 function createCard(item) {
   const card = document.createElement('article');
@@ -154,11 +155,13 @@ function createCard(item) {
   star.title = 'お気に入り';
   star.textContent = '★';
   star.dataset.action = 'star';
+  star.setAttribute('aria-label', 'お気に入り');
   const edit = document.createElement('button');
   edit.type = 'button';
   edit.title = '編集';
   edit.textContent = '⋯';
   edit.dataset.action = 'edit';
+  edit.setAttribute('aria-label', '編集');
   tools.append(star, edit);
 
   card.append(thumb, body, tools);
@@ -193,12 +196,13 @@ function updateCard(card, item) {
   star.setAttribute('aria-pressed', String(bm.favorite));
 
   const img = thumbLink.querySelector('img');
-  if (card.dataset.thumbFor !== `${bm.id}:${bm.thumbKind}`) {
-    card.dataset.thumbFor = `${bm.id}:${bm.thumbKind}`;
+  const thumbKey = `${bm.id}:${bm.thumbKind}:${bm.updatedAt}`;
+  if (card.dataset.thumbFor !== thumbKey) {
+    card.dataset.thumbFor = thumbKey;
     img.removeAttribute('src');
     img.className = '';
     thumbUrlFor(bm.id).then((url) => {
-      if (card.dataset.id !== bm.id) return;
+      if (card.dataset.thumbFor !== thumbKey) return;
       if (url) {
         img.className = bm.thumbKind === 'favicon' ? 'icon' : 'cover';
         img.src = url;
@@ -217,21 +221,26 @@ const grid = new VirtualGrid($('grid'), {
   onVisible: (visible) => scheduleLinkChecks(visible),
 });
 
-// ---- link checks ----
 
 const linkQueue = new LinkCheckQueue({
   check: (item) => checkLink(item.url),
   onStart: (item) => {
     state.pending.add(item.id);
     grid.refresh(item.id);
+    if (editState.id === item.id && $('edit-dialog').open) renderEditLink(item.id);
   },
   onResult: async (item, result) => {
-    state.pending.delete(item.id);
     if (result) {
-      const saved = await state.db.putLinkCheck(item.id, result);
-      if (saved) state.links.set(item.id, saved);
+      try {
+        const saved = await state.db.putLinkCheck(item.id, result);
+        if (saved) state.links.set(item.id, saved);
+      } catch (e) {
+        setStatus(`リンクの確認結果を保存できませんでした: ${e.message}`);
+      }
     }
+    state.pending.delete(item.id);
     grid.refresh(item.id);
+    if (editState.id === item.id && $('edit-dialog').open) renderEditLink(item.id);
   },
 });
 
@@ -250,7 +259,6 @@ function enqueueRemainingChecks() {
   );
 }
 
-// ---- view ----
 
 function computeView() {
   let list;
@@ -283,7 +291,6 @@ function renderView({ resetScroll = false } = {}) {
   enqueueRemainingChecks();
 }
 
-// ---- folder tree ----
 
 function folderCounts() {
   const counts = new Map();
@@ -302,6 +309,7 @@ function treeRow({ id, name, count, depth = 0, hasChildren = false, folder = nul
   row.role = 'treeitem';
   row.tabIndex = 0;
   row.dataset.id = id;
+  row.setAttribute('aria-level', String(depth + 1));
   row.setAttribute('aria-selected', String(state.selected === id));
   if (folder) {
     row.draggable = true;
@@ -370,7 +378,8 @@ function renderTree() {
 
 function select(id) {
   state.selected = id;
-  if (state.query) {
+  if (state.query || state.searchIds) {
+    searchSeq++;
     $('search').value = '';
     state.query = '';
     state.searchIds = null;
@@ -382,7 +391,9 @@ function select(id) {
 function expandTo(folderId) {
   const byId = new Map(state.folders.map((f) => [f.id, f]));
   let cur = byId.get(folderId);
-  while (cur?.parentId) {
+  const seen = new Set();
+  while (cur?.parentId && !seen.has(cur.id)) {
+    seen.add(cur.id);
     state.expanded.add(cur.parentId);
     cur = byId.get(cur.parentId);
   }
@@ -400,9 +411,13 @@ async function reloadData() {
   state.bookmarks = new Map(bookmarks.map((b) => [b.id, b]));
   for (const [id, old] of previous) {
     const now = state.bookmarks.get(id);
-    if (!now || now.thumbKind !== old.thumbKind) dropThumb(id);
+    if (!now || now.thumbKind !== old.thumbKind || now.updatedAt !== old.updatedAt || now.createdAt !== old.createdAt) {
+      dropThumb(id);
+    }
   }
   state.links = new Map(links.map((l) => [l.id, l]));
+  // 置き換え読み込みなどで確認結果が消えた項目は、一覧を開き直さなくても確かめ直す。
+  for (const id of state.bookmarks.keys()) if (!state.links.has(id)) linkQueue.forget(id);
   if (state.selected !== ALL && state.selected !== ROOT && !folders.some((f) => f.id === state.selected)) {
     state.selected = ALL;
   }
@@ -417,7 +432,6 @@ async function afterMutation() {
   await notifyDataChanged();
 }
 
-// ---- dialogs ----
 
 function confirmDialog(title, message, okLabel = '削除する') {
   const dialog = $('confirm-dialog');
@@ -493,17 +507,19 @@ $('edit-recheck').addEventListener('click', async () => {
   linkQueue.forget(bm.id);
   linkQueue.prioritize([{ id: bm.id, url: bm.url }]);
   renderEditLink(bm.id);
-  await linkQueue.whenIdle();
-  if (editState.id === bm.id) renderEditLink(bm.id);
 });
 $('edit-delete').addEventListener('click', async () => {
   const bm = state.bookmarks.get(editState.id);
   if (!bm) return;
   $('edit-dialog').close('cancel');
   if (!(await confirmDialog('ブックマークを削除', `「${bm.title}」を削除します。元に戻せません。`))) return;
-  await state.db.deleteBookmark(bm.id);
-  dropThumb(bm.id);
-  await afterMutation();
+  try {
+    await state.db.deleteBookmark(bm.id);
+    dropThumb(bm.id);
+    await afterMutation();
+  } catch (e) {
+    setStatus(`削除できませんでした: ${e.message}`);
+  }
 });
 $('edit-dialog').addEventListener('close', async () => {
   if ($('edit-dialog').returnValue !== 'save' || !editState.id) return;
@@ -519,7 +535,6 @@ $('edit-dialog').addEventListener('close', async () => {
   }
 });
 
-// ---- folder actions ----
 
 async function createFolder(parentId) {
   const name = await promptFolderName(parentId ? 'サブフォルダを作る' : 'フォルダを作る');
@@ -580,14 +595,17 @@ async function moveBookmark(id, folderId) {
 async function toggleFavorite(id) {
   const bm = state.bookmarks.get(id);
   if (!bm) return;
-  const updated = await state.db.updateBookmark(id, { favorite: !bm.favorite });
-  state.bookmarks.set(id, updated);
-  if (state.favOnly) renderView();
-  else grid.refresh(id);
-  await notifyDataChanged();
+  try {
+    const updated = await state.db.updateBookmark(id, { favorite: !bm.favorite });
+    state.bookmarks.set(id, updated);
+    if (state.favOnly) renderView();
+    else grid.refresh(id);
+    await notifyDataChanged();
+  } catch (e) {
+    setStatus(`お気に入りを変えられませんでした: ${e.message}`);
+  }
 }
 
-// ---- events: tree ----
 
 $('tree').addEventListener('click', async (event) => {
   const row = event.target.closest('.node-row');
@@ -674,7 +692,6 @@ document.addEventListener('dragend', () => {
   for (const el of document.querySelectorAll('.drop-target, .dragging')) el.classList.remove('drop-target', 'dragging');
 });
 
-// ---- events: grid ----
 
 $('grid').addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-action]');
@@ -696,7 +713,6 @@ $('grid').addEventListener('dragstart', (event) => {
   event.dataTransfer.effectAllowed = 'move';
 });
 
-// ---- header ----
 
 $('new-folder').addEventListener('click', () => {
   const parent = state.selected !== ALL && state.selected !== ROOT ? state.selected : null;
@@ -709,7 +725,6 @@ $('fav-filter').addEventListener('click', () => {
   renderView({ resetScroll: true });
 });
 
-// ---- search ----
 
 const worker = new Worker(new URL('./search-worker.js', import.meta.url), { type: 'module' });
 let searchSeq = 0;
@@ -725,7 +740,7 @@ function runSearch(query) {
   return new Promise((resolve) => {
     searchWaiters.set(requestId, (data) => {
       // 入力が続いている間の古い結果で画面を書き換えない。
-      if (requestId !== searchSeq) return resolve(false);
+      if (requestId !== searchSeq || data.cancelled) return resolve(false);
       if (data.error) {
         setStatus(`検索できませんでした: ${data.error}`);
         return resolve(false);
@@ -758,7 +773,6 @@ $('search').addEventListener('input', () => {
   }, 150);
 });
 
-// ---- boot ----
 
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type === 'dataChanged') scheduleReload();

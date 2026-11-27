@@ -7,8 +7,12 @@ describe('assertFetchable（ページ指定の画像 URL）', () => {
     expect(() => assertFetchable('http://localhost:8080/a.png', 'https://example.com/')).toThrow('private address');
   });
 
-  it('社内サイトなどプライベートなページからはプライベートな画像も許す', () => {
-    expect(() => assertFetchable('http://10.0.0.5/a.png', 'http://intranet.local/page')).not.toThrow();
+  it('社内サイトなどプライベートなページからはプライベートな画像も許し、転送も追う', () => {
+    expect(assertFetchable('http://10.0.0.5/a.png', 'http://intranet.local/page')).toEqual({ followRedirects: true });
+  });
+
+  it('公開ページの指定した URL は、転送先を検査できないので転送を追わない', () => {
+    expect(assertFetchable('https://cdn.example/a.png', 'https://example.com/')).toEqual({ followRedirects: false });
   });
 
   it('公開画像と data URL は許し、それ以外のスキームは拒む', () => {

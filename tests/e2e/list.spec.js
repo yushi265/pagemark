@@ -147,15 +147,31 @@ test('ショートカットで既存ページを登録しようとして popup �
   await seedBookmarks(extPage, { bookmarks: [{ title: '既存', url: `${server.origin}/article/existing` }] });
   const target = await context.newPage();
   await target.goto(`${server.origin}/article/existing?again=1`);
+  const listPagePromise = context.waitForEvent('page', (p) => p.url().includes('/pages/list.html#edit='));
   const result = await sw.evaluate(async (url) => {
     const [tab] = await chrome.tabs.query({ url });
     chrome.action.openPopup = () => Promise.reject(new Error('no focused window'));
     return globalThis.pagemark.onCommand('register-page', tab);
   }, `${server.origin}/article/existing?again=1`);
   expect(result).toMatchObject({ status: 'exists', opened: 'list' });
-  const listPage = await context.waitForEvent('page', (p) => p.url().includes('/pages/list.html#edit='));
+  const listPage = await listPagePromise;
   await listPage.waitForSelector('body[data-ready="true"]');
   await expect(listPage.locator('#edit-dialog')).toBeVisible();
   await expect(listPage.locator('#edit-title')).toHaveValue('既存');
   expect(await listBookmarks(extPage)).toHaveLength(1);
+});
+
+test('一覧を開いたまま別タブでショートカット登録すると、一覧にすぐ現れる', async ({ context, sw, extensionId, server }) => {
+  const list = await openList(context, extensionId);
+  await expect(list.locator('#status')).toHaveText('0 件');
+  const target = await context.newPage();
+  await target.goto(`${server.origin}/article/live`);
+  await target.bringToFront();
+  const result = await sw.evaluate(async (url) => {
+    const [tab] = await chrome.tabs.query({ url });
+    return globalThis.pagemark.onCommand('register-page', tab);
+  }, `${server.origin}/article/live`);
+  expect(result.status).toBe('created');
+  await expect(list.locator('.card .title')).toHaveText(['記事 live']);
+  await expect(list.locator('#status')).toHaveText('1 件');
 });
