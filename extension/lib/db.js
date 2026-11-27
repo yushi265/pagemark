@@ -3,12 +3,17 @@ import { normalizeUrl, hostnameOf } from './url.js';
 import { documentGrams } from './search-index.js';
 import { descendantIds, canMoveFolder } from './folder-tree.js';
 import { cleanTagName, tagKey, uniqueTagNames } from './tags.js';
+import { canTransition, isActive } from './video-status.js';
 
 export const DB_NAME = 'pagemark';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 const BOOKMARK_STORES = ['bookmarks', 'thumbs', 'texts', 'grams', 'links'];
 const ALL_STORES = ['folders', 'tags', ...BOOKMARK_STORES];
+// 動画の記録は置き換えの読み込みでも消さない（ファイルはディスクに残っているため）。表示するときに
+// ブックマークの ID と URL の両方で照合するので、読み込みで同じ ID に別ページが入っても取り違えない。
+const DELETE_STORES = [...BOOKMARK_STORES, 'videos'];
+const VIDEO_FOLDER_KEY = 'videoFolder';
 
 export class DuplicateBookmarkError extends Error {
   constructor(existing) {
@@ -62,6 +67,13 @@ async function upgrade(db, oldVersion, _newVersion, tx) {
     for (let cursor = await bookmarks.openCursor(); cursor; cursor = await cursor.continue()) {
       if (!Array.isArray(cursor.value.tagIds)) await cursor.update({ ...cursor.value, tagIds: [] });
     }
+  }
+  if (oldVersion < 3) {
+    const videos = db.createObjectStore('videos', { keyPath: 'id' });
+    videos.createIndex('bookmarkId', 'bookmarkId');
+    videos.createIndex('downloadId', 'downloadId');
+    // FileSystemDirectoryHandle は chrome.storage に入らないので、IndexedDB に置く。
+    db.createObjectStore('handles');
   }
 }
 
@@ -141,8 +153,11 @@ async function putBookmarkRows(tx, record, { text = '', thumb = null, link = nul
   if (link) await tx.objectStore('links').put({ ...link, id: record.id });
 }
 
+// 保存した動画のファイルは消さず、記録だけを外す。
 async function deleteBookmarkRows(tx, id) {
   for (const store of BOOKMARK_STORES) await tx.objectStore(store).delete(id);
+  const videos = tx.objectStore('videos');
+  for (const vid of await videos.index('bookmarkId').getAllKeys(id)) await videos.delete(vid);
 }
 
 export class PagemarkDb {
@@ -235,7 +250,7 @@ export class PagemarkDb {
   // 確認ダイアログを出している間に別タブで中身が増えると、確認していないブックマークまで消してしまうため、
   // expected（folderStats の結果）を渡されたら削除トランザクションの中で対象が同じかを照合する。
   async deleteFolder(id, expected = null) {
-    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
+    const tx = this.idb.transaction([...ALL_STORES, 'videos'], 'readwrite');
     const folders = await tx.objectStore('folders').getAll();
     if (!folders.some((f) => f.id === id)) {
       abort(tx);
@@ -340,7 +355,7 @@ export class PagemarkDb {
   }
 
   async deleteBookmark(id, { expectedUrl = null } = {}) {
-    const tx = this.idb.transaction(BOOKMARK_STORES, 'readwrite');
+    const tx = this.idb.transaction(DELETE_STORES, 'readwrite');
     if (expectedUrl !== null && (await tx.objectStore('bookmarks').get(id))?.url !== expectedUrl) {
       abort(tx);
       throw new ConcurrentChangeError('別の画面でこのブックマークが置き換えられました。表示を更新してください');
@@ -466,6 +481,105 @@ export class PagemarkDb {
     return this.idb.getAll('links');
   }
 
+
+  listVideos() {
+    return this.idb.getAll('videos');
+  }
+
+  getVideo(id) {
+    return this.idb.get('videos', id);
+  }
+
+  async listVideosOfBookmark(bookmarkId) {
+    const [bookmark, videos] = await Promise.all([this.getBookmark(bookmarkId), this.idb.getAllFromIndex('videos', 'bookmarkId', bookmarkId)]);
+    return videos.filter((v) => v.pageKey === bookmark?.key).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async findVideoByDownloadId(downloadId) {
+    return (await this.idb.getFromIndex('videos', 'downloadId', downloadId)) ?? null;
+  }
+
+  // 同じページの同じ動画を、保存し終わる前にもう一度頼まれても二重には保存しない。
+  async addVideo(input) {
+    const tx = this.idb.transaction(['bookmarks', 'videos'], 'readwrite');
+    const bookmark = await tx.objectStore('bookmarks').get(input.bookmarkId);
+    if (!bookmark) {
+      abort(tx);
+      throw new NotFoundError('ブックマーク');
+    }
+    const same = await tx.objectStore('videos').index('bookmarkId').getAll(input.bookmarkId);
+    if (same.some((v) => v.sourceUrl === input.sourceUrl && isActive(v))) {
+      abort(tx);
+      throw new ValidationError('この動画はすでに保存の途中です');
+    }
+    const now = Date.now();
+    const video = {
+      id: newId(),
+      bookmarkId: bookmark.id,
+      pageKey: bookmark.key,
+      pageUrl: input.pageUrl ?? bookmark.url,
+      sourceUrl: input.sourceUrl,
+      kind: input.kind,
+      filename: input.filename,
+      headers: input.headers ?? {},
+      status: 'queued',
+      progress: 0,
+      bytes: input.bytes ?? null,
+      duration: input.duration ?? null,
+      width: input.width ?? null,
+      height: input.height ?? null,
+      dest: null,
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await tx.objectStore('videos').put(video);
+    await tx.done;
+    return video;
+  }
+
+  // 状態を変える patch は、今の状態から移れる先のときだけ当てる。進み具合だけの patch は保存中のときだけ当てる。
+  // 当てなかったとき（記録が消えた・すでに別の状態に移った）は null を返す。
+  async updateVideo(id, patch) {
+    const tx = this.idb.transaction('videos', 'readwrite');
+    const current = await tx.store.get(id);
+    const allowed =
+      current &&
+      ('status' in patch ? patch.status === current.status || canTransition(current.status, patch.status) : current.status === 'running');
+    if (!allowed) {
+      abort(tx);
+      return null;
+    }
+    const next = { ...current, ...patch, updatedAt: Date.now() };
+    await tx.store.put(next);
+    await tx.done;
+    return next;
+  }
+
+  // 保存の途中の記録を外すと、書き込み中のファイルがどの記録にも結び付かなくなるので、終わったものだけを外す。
+  async deleteVideo(id) {
+    const tx = this.idb.transaction('videos', 'readwrite');
+    const current = await tx.store.get(id);
+    if (!current) {
+      abort(tx);
+      throw new NotFoundError('動画の記録');
+    }
+    if (isActive(current)) {
+      abort(tx);
+      throw new ValidationError('保存の途中です。中止してから外してください');
+    }
+    await tx.store.delete(id);
+    await tx.done;
+  }
+
+  async getVideoFolder() {
+    return (await this.idb.get('handles', VIDEO_FOLDER_KEY)) ?? null;
+  }
+
+  async setVideoFolder(handle) {
+    if (handle) await this.idb.put('handles', handle, VIDEO_FOLDER_KEY);
+    else await this.idb.delete('handles', VIDEO_FOLDER_KEY);
+  }
 
   // 件数が多くてもチャンクに分けないのは、replace の途中で失敗したときに元のデータを失わないため。
   // entries の tags は名前で受け取り、同じ名前の既存タグがあればそれを使う（追加の読み込みでタグが二重にならない）。
