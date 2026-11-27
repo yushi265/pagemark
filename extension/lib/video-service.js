@@ -368,10 +368,13 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
 
   async function start(db, queued) {
     const video = await db.updateVideo(queued.id, { status: 'running', progress: 0, error: null, dest: null, downloadId: null });
-    if (!video) return;
+    if (!video) return false;
     broadcastVideos();
     try {
-      if (isYouTubeUrl(video.pageUrl) || isYouTubeUrl(video.sourceUrl)) return await fail(db, video.id, { reason: 'youtube' });
+      if (isYouTubeUrl(video.pageUrl) || isYouTubeUrl(video.sourceUrl)) {
+        await fail(db, video.id, { reason: 'youtube' });
+        return false;
+      }
       // 見つけた後でプレイリストが差し替わることがあるので、保存を始める前にもう一度断る対象かを確かめる。
       assertReachable(video.sourceUrl, video.pageUrl);
       await setLanBlock(!isPrivateHost(hostOf(video.pageUrl)));
@@ -379,7 +382,10 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
         { url: video.sourceUrl, kind: video.kind },
         fetchersFor(JOB_RULE, video.headers, { pageUrl: video.pageUrl, sourceUrl: video.sourceUrl, automatic: false }),
       );
-      if (!info.ok) return await fail(db, video.id, { reason: info.reason });
+      if (!info.ok) {
+        await fail(db, video.id, { reason: info.reason });
+        return false;
+      }
       for (const host of info.hosts) assertReachable(`https://${host}/`, video.pageUrl);
       await setRefererRule(JOB_RULE, info.hosts, video.headers);
       await db.updateVideo(video.id, {
@@ -402,8 +408,10 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
           toFolder: Boolean(folder),
         },
       });
+      return true;
     } catch (e) {
       await fail(db, video.id, { message: String(e?.message ?? e) });
+      return false;
     }
   }
 
@@ -416,8 +424,8 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
       videos = await db.listVideos();
       if (videos.some((v) => v.status === 'running')) return;
     }
-    const next = videos.filter((v) => v.status === 'queued').sort((a, b) => a.createdAt - b.createdAt)[0];
-    if (next) return start(db, next);
+    const queued = videos.filter((v) => v.status === 'queued').sort((a, b) => a.createdAt - b.createdAt);
+    for (const next of queued) if (await start(db, next)) return undefined;
     // 仕事が無いのに開いたままだと、取得した動画の Blob などのメモリを持ち続ける。
     if (await hasOffscreen()) await chrome.offscreen.closeDocument().catch(() => {});
     return undefined;
