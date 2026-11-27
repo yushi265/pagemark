@@ -62,7 +62,7 @@ async function exported(db) {
 
 // 書き出したファイルから戻ると期待する記録（このブラウザでしか意味を持たない値は外れ、保存の途中は中断になる）。
 function restored({ page, toDownloads, toFolder, failed, running }, owner = page) {
-  const at = { bookmarkId: owner.id, pageKey: owner.key };
+  const at = { bookmarkId: owner.id, pageKey: owner.key, restored: true };
   return [
     { ...toDownloads, ...at, downloadId: null },
     { ...toFolder, ...at, downloadId: null },
@@ -111,6 +111,14 @@ describe('動画の記録の書き出し・読み込み', () => {
     await src.idb.put('videos', { ...s.running, status: 'done', progress: 1, dest: { type: 'folder', folder: 'chosen' } });
     await importData(src, parseExport(json), 'replace');
     expect((await src.getVideo(s.running.id)).status).toBe('done');
+  });
+
+  it('追加で読んだ後に同じファイルを置き換えで読んでも、動画の記録を見失わない', async () => {
+    const s = await seedVideos(src);
+    const parsed = parseExport(await exported(src));
+    await importData(dst, parsed, 'add');
+    await importData(dst, parsed, 'replace');
+    expect(await dst.listVideosOfBookmark(s.page.id)).toEqual(restored(s));
   });
 
   it('定期バックアップのファイルにも動画の記録が入り、そこから戻せる', async () => {
@@ -164,6 +172,8 @@ describe('動画の記録の書き出し・読み込み', () => {
             { ...good, id: 'v2', sourceUrl: 'javascript:alert(1)' },
             { ...good, id: 'v3', kind: 'webm' },
             { ...good, id: 'v4', status: 'exploded' },
+            { ...good, id: 'v5', status: 'constructor' },
+            { ...good, id: 'v6', status: ['queued'] },
             { ...good, id: '' },
             null,
           ],
@@ -199,6 +209,14 @@ describe('動画の保存先フォルダ', () => {
     await importData(dst, parsed, 'replace');
     expect(await dst.getVideoFolderHint()).toEqual({ name: 'chosen' });
     await dst.setVideoFolder(null);
+    expect(await dst.getVideoFolderHint()).toBeNull();
+  });
+
+  it('保存先を選んでいないファイルを置き換えで読むと、前の選び直しの求めは消える', async () => {
+    await src.setVideoFolder({ name: 'chosen' });
+    await importData(dst, parseExport(await exported(src)), 'replace');
+    await src.setVideoFolder(null);
+    await importData(dst, parseExport(await exported(src)), 'replace');
     expect(await dst.getVideoFolderHint()).toBeNull();
   });
 

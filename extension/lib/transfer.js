@@ -111,7 +111,7 @@ function parseVideo(v) {
   const sourceUrl = httpUrl(v?.sourceUrl);
   const pageUrl = httpUrl(v?.pageUrl);
   if (typeof v?.id !== 'string' || v.id === '' || !sourceUrl || !pageUrl || !VIDEO_KINDS.includes(v.kind) || !str(v.filename)) return null;
-  if (!(v.status in TRANSITIONS)) return null;
+  if (typeof v.status !== 'string' || !Object.hasOwn(TRANSITIONS, v.status)) return null;
   const interrupted = isActive(v);
   const status = interrupted ? 'failed' : v.status;
   const error = interrupted
@@ -140,6 +140,7 @@ function parseVideo(v) {
     dest: status === 'done' ? parseDest(v.dest) : null,
     error: status === 'failed' ? error : null,
     downloadId: null,
+    restored: true,
     createdAt: time(v.createdAt, Date.now()),
     updatedAt: time(v.updatedAt, Date.now()),
   };

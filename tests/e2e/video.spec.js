@@ -426,7 +426,7 @@ test('書き出したファイルから別のブラウザに戻すと動画の�
   await list.locator('#import-dialog button[value="ok"]').click();
   await list.locator('#confirm-ok').click();
   await expect(list.locator('#status')).toContainText('1 件を読み込みました（動画の記録 1 件も戻しました）');
-  expect(await videosInDb(extPage)).toEqual([{ ...saved, downloadId: null }]);
+  expect(await videosInDb(extPage)).toEqual([{ ...saved, downloadId: null, restored: true }]);
   await expect(list.locator('.card .video-chip')).toHaveText(/^🎞/);
   await expect(list.locator('#video-permission')).toContainText('復元したデータでは動画の保存先がフォルダ「chosen」でした。');
 
@@ -442,4 +442,23 @@ test('書き出したファイルから別のブラウザに戻すと動画の�
     db.close();
     return out;
   })).toEqual({ folder: 'again', hint: null });
+});
+
+test('読み込んだ動画の記録をやり直すときは、ファイルのページの URL を LAN 内のページとして信じない', async ({ sw, extPage, server }) => {
+  const id = await extPage.evaluate(async (origin) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const { parseExport, importData } = await import('/lib/transfer.js');
+    const db = await PagemarkDb.open();
+    const video = { id: 'v1', pageUrl: `${origin}/watch/mp4`, sourceUrl: `${origin}/media/plain/clip.mp4`, kind: 'mp4', filename: 'clip.mp4', status: 'failed' };
+    const file = { format: 'pagemark', version: 3, folders: [], bookmarks: [{ id: 'b1', url: `${origin}/watch/mp4`, title: '動画', videos: [video] }] };
+    await importData(db, parseExport(file), 'replace');
+    db.close();
+    return video.id;
+  }, server.origin);
+  const before = server.state.videoRequests.length;
+  await sw.evaluate((videoId) => globalThis.pagemark.videos.retry(videoId), id);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => [v.status, v.error?.message]), { timeout: 15_000 }).toEqual([
+    ['failed', 'LAN 内のアドレスを指す動画は保存できません'],
+  ]);
+  expect(server.state.videoRequests).toHaveLength(before);
 });

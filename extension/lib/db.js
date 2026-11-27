@@ -665,14 +665,20 @@ export class PagemarkDb {
           added += 1;
         }
         for (const video of entry.videos ?? []) {
-          if (await videoStore.get(video.id)) continue;
-          await videoStore.put({ ...video, bookmarkId: owner.id, pageKey: owner.key });
-          videos += 1;
+          const mine = await videoStore.get(video.id);
+          if (!mine) {
+            await videoStore.put({ ...video, bookmarkId: owner.id, pageKey: owner.key });
+            videos += 1;
+          } else if (mine.pageKey === owner.key && mine.bookmarkId !== owner.id) {
+            // 置き換えでブックマークの ID が変わっても、同じページの手元の記録は見失わないよう結び付け直す。
+            await videoStore.put({ ...mine, bookmarkId: owner.id });
+          }
         }
       }
       const handles = tx.objectStore('handles');
-      if (mode === 'replace' && videoFolder && !(await handles.get(VIDEO_FOLDER_KEY))) {
-        await handles.put({ name: videoFolder.name }, VIDEO_FOLDER_HINT_KEY);
+      if (mode === 'replace' && !(await handles.get(VIDEO_FOLDER_KEY))) {
+        if (videoFolder) await handles.put({ name: videoFolder.name }, VIDEO_FOLDER_HINT_KEY);
+        else await handles.delete(VIDEO_FOLDER_HINT_KEY);
       }
       await tx.done;
       return { added, skipped, videos };

@@ -14,6 +14,7 @@ const MAX_INIT_BYTES = 4 * 1024 * 1024;
 const OFFSCREEN_URL = 'offscreen/video.html';
 const DOWNLOAD_DIR = 'pagemark-video';
 const mediaKey = (tabId) => `media:${tabId}`;
+const RESTORED_PAGE = 'https://restored.invalid/';
 
 const HLS_FILTER = { urls: ['*://*/*.m3u8*'], types: ['xmlhttprequest', 'other', 'media'] };
 // <video> の読み込みだけなら数は少ないので、URL を問わず受けて Content-Type で判定する。
@@ -376,17 +377,19 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
         return false;
       }
       // 見つけた後でプレイリストが差し替わることがあるので、保存を始める前にもう一度断る対象かを確かめる。
-      assertReachable(video.sourceUrl, video.pageUrl);
-      await setLanBlock(!isPrivateHost(hostOf(video.pageUrl)));
+      // 読み込んだファイルの pageUrl は、実際に動画を見つけたタブの URL とは限らないので、LAN 内のページとして信じない。
+      const reachFrom = video.restored ? RESTORED_PAGE : video.pageUrl;
+      assertReachable(video.sourceUrl, reachFrom);
+      await setLanBlock(!isPrivateHost(hostOf(reachFrom)));
       const info = await inspectMedia(
         { url: video.sourceUrl, kind: video.kind },
-        fetchersFor(JOB_RULE, video.headers, { pageUrl: video.pageUrl, sourceUrl: video.sourceUrl, automatic: false }),
+        fetchersFor(JOB_RULE, video.headers, { pageUrl: reachFrom, sourceUrl: video.sourceUrl, automatic: false }),
       );
       if (!info.ok) {
         await fail(db, video.id, { reason: info.reason });
         return false;
       }
-      for (const host of info.hosts) assertReachable(`https://${host}/`, video.pageUrl);
+      for (const host of info.hosts) assertReachable(`https://${host}/`, reachFrom);
       await setRefererRule(JOB_RULE, info.hosts, video.headers);
       await db.updateVideo(video.id, {
         status: 'running',
@@ -402,7 +405,7 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
           id: video.id,
           kind: video.kind,
           sourceUrl: video.sourceUrl,
-          pageUrl: video.pageUrl,
+          pageUrl: reachFrom,
           variant: info.variant ?? null,
           filename: video.filename,
           toFolder: Boolean(folder),
