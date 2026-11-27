@@ -1,5 +1,5 @@
-import { normalizeUrl, isPrivateHost } from './url.js';
-import { mediaKindOf, isYouTubeUrl, REFUSALS, videoFileName } from './media-policy.js';
+import { normalizeUrl } from './url.js';
+import { mediaKindOf, isYouTubeUrl, REFUSALS, videoFileName, assertReachable } from './media-policy.js';
 import { inspectMedia } from './media-inspect.js';
 import { registerTab, PageChangedError } from './register.js';
 
@@ -49,7 +49,9 @@ function inOrder() {
 
 // 拡張からの fetch には Referer を付けられない（禁止ヘッダー）ので、ページが送っていた値をセッションの規則で付け足す。
 // 対象はタブに属さない要求（拡張の Service Worker と offscreen document の取得）で、この動画の取得先のホストに限る。
-async function setRefererRule(id, hosts, headers = {}) {
+// 見つけた動画の確認は、保存中の動画と同じ CDN に取りに行くことがある。確認の規則は取りに行く URL そのものに限り、
+// 優先度を上げて、保存の規則（ホスト単位）と同じ要求で値がぶつからないようにする。
+async function setRefererRule(id, hosts, headers = {}, { exactUrl = null } = {}) {
   const requestHeaders = [];
   if (headers.referer) requestHeaders.push({ header: 'referer', operation: 'set', value: headers.referer });
   if (headers.origin) requestHeaders.push({ header: 'origin', operation: 'set', value: headers.origin });
@@ -58,44 +60,43 @@ async function setRefererRule(id, hosts, headers = {}) {
       ? [
           {
             id,
-            priority: 1,
+            priority: exactUrl ? 2 : 1,
             action: { type: 'modifyHeaders', requestHeaders },
-            condition: { requestDomains: hosts, tabIds: [chrome.tabs.TAB_ID_NONE], resourceTypes: ['xmlhttprequest', 'media', 'other'] },
+            condition: {
+              requestDomains: hosts,
+              ...(exactUrl && !/[*^|]/.test(exactUrl) ? { urlFilter: `|${exactUrl}|` } : {}),
+              tabIds: [chrome.tabs.TAB_ID_NONE],
+              resourceTypes: ['xmlhttprequest', 'media', 'other'],
+            },
           },
         ]
       : [];
   await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id], addRules });
 }
 
-class PrivateHostError extends Error {
-  constructor() {
-    super('LAN 内のアドレスを指す動画は保存できません');
-    this.name = 'PrivateHostError';
-  }
-}
-
-// プレイリストの中の URL はページ（第三者）が自由に書けるので、拡張の権限と Cookie で取りに行くと、
-// ページ自身からは届かない LAN 内の機器や、利用者がログインしている別のサイトへ要求を送らせられてしまう。
-// LAN 内のページの動画でない限り LAN 内のアドレスには取りに行かない。また利用者が「保存」を押す前の
-// 自動の確認では、Cookie を見つけた動画と同じオリジンにだけ付ける。
-function assertReachable(url, pageUrl) {
-  if (!/^https?:$/.test(new URL(url).protocol)) throw new Error('http(s) 以外の動画は保存できません');
-  if (isPrivateHost(hostOf(url)) && !isPrivateHost(hostOf(pageUrl))) throw new PrivateHostError();
-}
-
-function fetchersFor(ruleId, headers, { pageUrl, cookieOrigin = null }) {
+// 利用者が「保存」を押す前の自動の確認（automatic）では、Cookie を見つけた動画と同じオリジンにだけ付け、
+// 転送も追わない（転送先が LAN 内かどうかを、要求を送る前に確かめられないため）。
+function fetchersFor(ruleId, headers, { pageUrl, sourceUrl, automatic }) {
+  const cookieOrigin = new URL(sourceUrl).origin;
   async function get(url) {
     assertReachable(url, pageUrl);
-    await setRefererRule(ruleId, [hostOf(url)], headers);
-    const credentials = cookieOrigin === null || new URL(url).origin === cookieOrigin ? 'include' : 'omit';
-    const res = await fetch(url, { credentials, cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-    // 公開のホストから LAN 内へ転送された中身は使わない（要求そのものは送られてしまうが、結果を拾って読ませない）。
+    await setRefererRule(ruleId, [hostOf(url)], headers, { exactUrl: automatic ? url : null });
+    const res = await fetch(url, {
+      credentials: !automatic || new URL(url).origin === cookieOrigin ? 'include' : 'omit',
+      redirect: automatic ? 'error' : 'follow',
+      cache: 'no-store',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    // 保存では転送を追うので、LAN 内へ転送された中身は使わない（要求そのものは送られてしまう）。
     assertReachable(res.url, pageUrl);
     if (!res.ok) throw new Error(`取得できませんでした（HTTP ${res.status}）`);
     return res;
   }
   return {
-    fetchText: async (url) => (await get(url)).text(),
+    fetchText: async (url) => {
+      const res = await get(url);
+      return { text: await res.text(), url: res.url };
+    },
     fetchBytes: async (url) => new Uint8Array(await (await get(url)).arrayBuffer()),
   };
 }
@@ -177,7 +178,8 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   async function checkMedia(tabId, pageKey, pageUrl, item) {
     let result;
     try {
-      result = await inspectMedia(item, fetchersFor(CHECK_RULE, item.headers, { pageUrl, cookieOrigin: new URL(item.url).origin }));
+      assertReachable(item.url, pageUrl);
+      result = await inspectMedia(item, fetchersFor(CHECK_RULE, item.headers, { pageUrl, sourceUrl: item.url, automatic: true }));
     } catch (e) {
       result = { ok: false, reason: 'unknown', message: String(e?.message ?? e), covers: [] };
     } finally {
@@ -316,10 +318,13 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     try {
       if (isYouTubeUrl(video.pageUrl) || isYouTubeUrl(video.sourceUrl)) return await fail(db, video.id, { reason: 'youtube' });
       // 見つけた後でプレイリストが差し替わることがあるので、保存を始める前にもう一度断る対象かを確かめる。
-      const info = await inspectMedia({ url: video.sourceUrl, kind: video.kind }, fetchersFor(JOB_RULE, video.headers, { pageUrl: video.pageUrl }));
+      assertReachable(video.sourceUrl, video.pageUrl);
+      const info = await inspectMedia(
+        { url: video.sourceUrl, kind: video.kind },
+        fetchersFor(JOB_RULE, video.headers, { pageUrl: video.pageUrl, sourceUrl: video.sourceUrl, automatic: false }),
+      );
       if (!info.ok) return await fail(db, video.id, { reason: info.reason });
-      // セグメントや鍵の取得は offscreen document の Mediabunny が行うので、取りに行く先をここで確かめておく。
-      if (info.hosts.some(isPrivateHost) && !isPrivateHost(hostOf(video.pageUrl))) throw new PrivateHostError();
+      for (const host of info.hosts) assertReachable(`https://${host}/`, video.pageUrl);
       await setRefererRule(JOB_RULE, info.hosts, video.headers);
       await db.updateVideo(video.id, {
         status: 'running',
@@ -331,7 +336,15 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
       const folder = await db.getVideoFolder();
       await sendToOffscreen({
         type: 'video:start',
-        job: { id: video.id, kind: video.kind, sourceUrl: video.sourceUrl, filename: video.filename, toFolder: Boolean(folder) },
+        job: {
+          id: video.id,
+          kind: video.kind,
+          sourceUrl: video.sourceUrl,
+          pageUrl: video.pageUrl,
+          variant: info.variant ?? null,
+          filename: video.filename,
+          toFolder: Boolean(folder),
+        },
       });
     } catch (e) {
       await fail(db, video.id, { message: String(e?.message ?? e) });

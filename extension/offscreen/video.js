@@ -1,6 +1,6 @@
 import * as mb from '../vendor/mediabunny.js';
 import { PagemarkDb } from '../lib/db.js';
-import { Mp4EncryptionScanner } from '../lib/media-policy.js';
+import { Mp4EncryptionScanner, assertReachable } from '../lib/media-policy.js';
 
 // ダウンロードフォルダへ保存するときは、ここで組み立ててから Service Worker に downloads.download を頼む。
 // 組み立てたファイルはディスク上の OPFS に置き、メモリに全体を持たない。
@@ -19,7 +19,16 @@ class Canceled extends Error {}
 let current = null;
 const finished = new Map();
 
-const fetchWithCookies = (url, init) => fetch(url, { ...init, credentials: 'include' });
+// Service Worker が保存の前に確かめた後でも、プレイリストが差し替わって別の先を指すことがあるので、取りに行くたびに確かめる。
+function fetcherFor(job) {
+  return async (input, init) => {
+    const url = input instanceof Request ? input.url : String(input);
+    assertReachable(url, job.pageUrl);
+    const res = await fetch(input, { ...init, credentials: 'include' });
+    assertReachable(res.url || url, job.pageUrl);
+    return res;
+  };
+}
 
 async function tempDir() {
   return (await navigator.storage.getDirectory()).getDirectoryHandle(TEMP_DIR, { create: true });
@@ -92,30 +101,52 @@ function progressReporter(id) {
 async function convertHls(job, writable, signal, report) {
   const input = new mb.Input({
     formats: [new mb.HlsInputFormat(), ...mb.ALL_FORMATS],
-    source: new mb.UrlSource(job.sourceUrl, { fetchFn: fetchWithCookies, getRetryDelay: (n) => (n < 3 ? 2 ** n : null) }),
+    source: new mb.UrlSource(job.sourceUrl, {
+      fetchFn: fetcherFor(job),
+      // 中止した後や、取りに行ってはいけない先だったときは取り直さない。
+      getRetryDelay: (n, error) => (n < 3 && !signal.aborted && error?.name !== 'UnreachableTargetError' ? 2 ** n : null),
+    }),
   });
+  // 中止は準備（プレイリストやトラックの読み込み）の途中にも届くので、最初から受け取る。
+  // cancel() だけでは取得中のセグメントを待つため、取得そのものも打ち切る（Mediabunny では dispose で止める）。
+  const stop = () => input.dispose();
+  signal.addEventListener('abort', stop);
   try {
+    // Mediabunny に任せると、帯域が同じ画質どうしで Service Worker が確かめたのと別の画質を選ぶことがある。
+    // 確かめた画質（解像度と帯域）に一番近い映像と、それと組になる音声だけを残す。
+    const want = job.variant;
+    const video = await input.getPrimaryVideoTrack({
+      sortBy: async (t) => [
+        want && t.displayWidth === want.width && t.displayHeight === want.height ? 0 : 1,
+        want && (await t.getBitrate()) === want.bandwidth ? 0 : 1,
+        -((await t.getBitrate()) ?? 0),
+      ],
+    });
+    const audio = video ? await video.getPrimaryPairableAudioTrack() : await input.getPrimaryAudioTrack();
+    const keep = (track) => (track === video || track === audio ? {} : { discard: true });
     const output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: new mb.StreamTarget(writable, { chunked: true }) });
-    const conversion = await mb.Conversion.init({ input, output, showWarnings: false });
+    const conversion = await mb.Conversion.init({ input, output, tracks: 'all', video: keep, audio: keep, showWarnings: false });
     if (!conversion.isValid) throw new Error('この動画の形式は mp4 にまとめられません');
     conversion.onProgress = report;
     const onAbort = () => conversion.cancel();
     signal.addEventListener('abort', onAbort);
     try {
+      if (signal.aborted) throw new Canceled();
       await conversion.execute();
-    } catch (e) {
-      if (signal.aborted || e instanceof mb.ConversionCanceledError) throw new Canceled();
-      throw e;
     } finally {
       signal.removeEventListener('abort', onAbort);
     }
+  } catch (e) {
+    if (signal.aborted) throw new Canceled();
+    throw e;
   } finally {
+    signal.removeEventListener('abort', stop);
     input.dispose();
   }
 }
 
 async function copyMp4(job, writable, signal, report) {
-  const res = await fetchWithCookies(job.sourceUrl, { signal });
+  const res = await fetcherFor(job)(job.sourceUrl, { signal });
   if (!res.ok) throw new Error(`取得できませんでした（HTTP ${res.status}）`);
   const total = Number(res.headers.get('content-length')) || 0;
   const scanner = new Mp4EncryptionScanner();
@@ -160,8 +191,12 @@ async function run(job, signal) {
     const report = progressReporter(job.id);
     if (job.kind === 'hls') await convertHls(job, dest.writable, signal, report);
     else await copyMp4(job, dest.writable, signal, report);
+    // 中止が仕上げの直前に届いたときも、中止として扱う（記録は中止なので、ファイルを残さない）。
+    if (signal.aborted) throw new Canceled();
     const file = await dest.handle.getFile();
     const facts = { ok: true, bytes: file.size, ...(await describe(file)) };
+    // ログインし直しを求める HTML などが 200 で返ってきても、動画として保存したことにしない。
+    if (job.kind === 'mp4' && !facts.width) throw new Error('取得した中身が動画（mp4）ではありませんでした');
     if (dest.kind === 'folder') return { ...facts, folder: dest.folder, filename: dest.name };
     const blobUrl = URL.createObjectURL(file);
     finished.set(job.id, blobUrl);
@@ -175,13 +210,18 @@ async function run(job, signal) {
   }
 }
 
+// 結果を Service Worker が受け取るまでは video:current にこの仕事を答える（受け取る前に「止まった」と判定されないように）。
+// 一方で、結果を受け取った Service Worker は応答する前に次の仕事を頼んでくるので、終わった仕事は次を妨げない。
 async function startJob(job) {
   const controller = new AbortController();
-  current = { id: job.id, controller };
-  const result = await run(job, controller.signal);
-  // 結果を Service Worker が受け取るまでは、この仕事を実行中として答える（受け取る前に「止まった」と判定されないように）。
+  const job$ = { id: job.id, controller, finished: false, done: null };
+  current = job$;
+  job$.done = run(job, controller.signal).finally(() => {
+    job$.finished = true;
+  });
+  const result = await job$.done;
   await chrome.runtime.sendMessage({ type: 'video:finished', id: job.id, ...result }).catch(() => {});
-  if (current?.id === job.id) current = null;
+  if (current === job$) current = null;
 }
 
 async function release(id) {
@@ -206,11 +246,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     await ready;
     switch (message.type) {
       case 'video:start':
-        if (current) throw new Error('別の動画を保存しています');
+        if (current && !current.finished) throw new Error('別の動画を保存しています');
         startJob(message.job);
         return { accepted: true };
       case 'video:cancel':
-        if (current?.id === message.id) current.controller.abort();
+        // 書きかけのファイルを消し終えるまで答えない（答えた直後に document が閉じられると、片付けが途中で止まる）。
+        if (current?.id === message.id) {
+          current.controller.abort();
+          await current.done;
+        }
         return { ok: true };
       case 'video:current':
         return current?.id ?? null;

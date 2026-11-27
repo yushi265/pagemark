@@ -14,11 +14,15 @@ const VIDEO_IV = '000102030405060708090a0b0c0d0e0f';
 function videoResponse(mode, file, req) {
   const modes = new Set(mode.split('+'));
   if (modes.has('ref') && !(req.headers.referer ?? '').includes('/watch/')) return { status: 403 };
+  // 動画のつもりの URL が、ログインし直しを求める HTML を 200 で返す。
+  if (modes.has('html')) return { status: 200, type: 'text/html', body: Buffer.from('<!doctype html><title>login</title>') };
   if (file === 'key.bin') return { status: 200, type: 'application/octet-stream', body: VIDEO_KEY };
   const path = file === 'clip.mp4' ? join(VIDEO_DIR, file) : join(VIDEO_DIR, 'hls', basename(file));
   if (!existsSync(path)) return { status: 404 };
   let body = readFileSync(path);
   const isMediaPlaylist = file.endsWith('.m3u8') && file !== 'master.m3u8';
+  // 2 つの画質の BANDWIDTH を同じにする（どちらを選ぶかを帯域だけでは決められない）。
+  if (modes.has('tie') && file === 'master.m3u8') body = Buffer.from(body.toString().replace(/BANDWIDTH=\d+/g, 'BANDWIDTH=500000'));
   if (isMediaPlaylist) {
     let text = body.toString();
     if (modes.has('enc')) text = text.replace('#EXT-X-INDEPENDENT-SEGMENTS', `#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x${VIDEO_IV}`);
@@ -114,7 +118,10 @@ export async function startServers() {
     }
     if (p.startsWith('/watch/')) {
       const mode = p.slice(7);
-      if (mode === 'mp4') return page('mp4 の動画', '', '<video src="/media/plain/clip.mp4" preload="auto" muted width="320" height="180"></video>');
+      if (mode.startsWith('mp4')) {
+        const media = mode === 'mp4' ? 'plain' : mode.slice(4);
+        return page('mp4 の動画', '', `<video src="/media/${media}/clip.mp4" preload="auto" muted width="320" height="180"></video>`);
+      }
       return send(200, 'text/html; charset=utf-8', html(`動画 ${mode}`, '', watchPage(mode)), { 'Set-Cookie': 'session=watch; Path=/' });
     }
     if (p === '/blank') return page('blank', '', '');

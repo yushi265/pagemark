@@ -98,6 +98,8 @@ export function createPageVideos({ db }) {
         notice('保存先フォルダへの書き込みが許可されなかったので、保存を始めませんでした。', true);
         return;
       }
+      // ここで許可を出し直した場合に備えて、許可を待っていた保存も続ける。
+      await sendMessage({ type: 'resumeVideos' });
       const result = await sendMessage({ type: 'saveVideo', tabId: state.tabId, mediaId, expectedKey: page.key });
       notice(result.registered === 'created' ? 'ページを登録して、動画の保存を始めました。' : '動画の保存を始めました。');
     } catch (e) {

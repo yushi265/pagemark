@@ -5,7 +5,7 @@ import { formatDateTime } from '../lib/badge.js';
 import { checkLink, isFresh, linkStatusLabel } from '../lib/link-status.js';
 import { LinkCheckQueue } from '../lib/link-queue.js';
 import { VirtualGrid } from '../lib/virtual-grid.js';
-import { notifyDataChanged } from '../lib/messaging.js';
+import { notifyDataChanged, sendMessage } from '../lib/messaging.js';
 import { setupTransfer } from './transfer-ui.js';
 import { ALL, ROOT, filterBookmarks, tagCounts } from '../lib/bookmark-filter.js';
 import { TagInput } from '../lib/tag-input.js';
@@ -1088,6 +1088,7 @@ $('settings-open').addEventListener('click', () => renderVideoDest());
 $('setting-video-choose').addEventListener('click', async () => {
   try {
     const handle = await chooseVideoFolder(state.db);
+    await sendMessage({ type: 'resumeVideos' });
     await renderVideoDest(`これからの動画は「${handle.name}」に保存します。`);
   } catch (e) {
     // 選ぶダイアログを閉じただけのときは、今の保存先のままにする。
@@ -1097,6 +1098,8 @@ $('setting-video-choose').addEventListener('click', async () => {
 });
 $('setting-video-reset').addEventListener('click', async () => {
   await state.db.setVideoFolder(null);
+  // 選んだフォルダの許可を待っていた保存は、ダウンロードフォルダへの保存として続ける。
+  await sendMessage({ type: 'resumeVideos' });
   await renderVideoDest(`これからの動画は ${DEFAULT_VIDEO_DIR} に保存します。`);
   await reloadVideos();
 });

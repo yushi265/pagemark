@@ -1,10 +1,25 @@
-import { hostnameOf } from './url.js';
+import { hostnameOf, isPrivateHost } from './url.js';
 
 export const REFUSALS = Object.freeze({
   youtube: 'YouTube の動画は保存できません',
   drm: '著作権保護（DRM）付きの動画は保存できません',
   live: 'ライブ配信の保存にはまだ対応していません',
 });
+
+export class UnreachableTargetError extends Error {
+  constructor(message = 'LAN 内のアドレスを指す動画は保存できません') {
+    super(message);
+    this.name = 'UnreachableTargetError';
+  }
+}
+
+// プレイリストの中の URL はページ（第三者）が自由に書けるので、拡張の権限と Cookie で取りに行くと、ページ自身からは
+// 届かない LAN 内の機器へ要求を送らせられてしまう。LAN 内のページの動画でない限り LAN 内のアドレスには取りに行かない。
+export function assertReachable(url, pageUrl) {
+  const target = new URL(url);
+  if (!/^https?:$/.test(target.protocol)) throw new UnreachableTargetError('http(s) 以外の動画は保存できません');
+  if (isPrivateHost(target.hostname) && !isPrivateHost(new URL(pageUrl).hostname)) throw new UnreachableTargetError();
+}
 
 const YOUTUBE_DOMAINS = ['youtube.com', 'youtu.be', 'youtube-nocookie.com', 'googlevideo.com'];
 

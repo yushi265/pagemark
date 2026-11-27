@@ -306,3 +306,25 @@ test('保存先フォルダの許可が切れたら一覧とサイドパネル�
   await expect(panel.locator('#saved-videos .video-status')).toContainText('保存済み（フォルダ「chosen」）', { timeout: 30_000 });
   expect(await opfsFiles(extPage)).toHaveLength(2);
 });
+
+test('続けて頼んだ保存は前の保存の後に順に進み、帯域が同じ画質では確かめた画質（大きいほう）を保存する', async ({ sw, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/tie`, `${server.origin}/watch/mp4`]);
+  for (const id of tabIds) await expect.poll(async () => (await mediaOf(sw, id)).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  expect((await mediaOf(sw, tabIds[0]))[0]).toMatchObject({ width: 640, height: 360 });
+  await saveFirstMedia(sw, tabIds[0]);
+  await saveFirstMedia(sw, tabIds[1]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => `${v.kind}:${v.status}`).sort(), { timeout: 30_000 }).toEqual(['hls:done', 'mp4:done']);
+  const hls = (await videosInDb(extPage)).find((v) => v.kind === 'hls');
+  expect(hls).toMatchObject({ width: 640, height: 360 });
+});
+
+test('動画の URL がログイン画面などの HTML を返したら、保存済みにせずファイルも残さない', async ({ sw, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4+html`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.kind), { timeout: 15_000 }).toEqual(['mp4']);
+  await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['failed']);
+  expect((await videosInDb(extPage))[0].error.message).toBe('取得した中身が動画（mp4）ではありませんでした');
+  expect(await opfsFiles(extPage)).toEqual([]);
+});

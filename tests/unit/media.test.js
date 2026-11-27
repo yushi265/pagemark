@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { parsePlaylist, bestVariant, parseAttributes } from '../../extension/lib/hls-playlist.js';
 import {
+  assertReachable,
   isYouTubeUrl,
   isDrmKey,
   mediaKindOf,
@@ -134,6 +135,16 @@ describe('断る対象', () => {
   });
 });
 
+describe('取りに行ってよい先', () => {
+  it('公開のページの動画では LAN 内のアドレスと http(s) 以外に取りに行かず、LAN 内のページなら LAN 内も許す', () => {
+    expect(() => assertReachable('http://192.168.1.10/seg.ts', 'https://site.example/')).toThrow(/LAN/);
+    expect(() => assertReachable('http://localhost:8080/k', 'https://site.example/')).toThrow(/LAN/);
+    expect(() => assertReachable('file:///etc/passwd', 'https://site.example/')).toThrow(/http/);
+    expect(() => assertReachable('https://cdn.example/seg.ts', 'https://site.example/')).not.toThrow();
+    expect(() => assertReachable('http://192.168.1.10/seg.ts', 'http://nas.local/player')).not.toThrow();
+  });
+});
+
 describe('見つけた要求の種類', () => {
   it('m3u8 は取り方を問わず、mp4 は <video> が読み込んだものだけを動画とみなす', () => {
     expect(mediaKindOf({ url: 'https://x/a/master.m3u8?t=1', type: 'xmlhttprequest' })).toBe('hls');
@@ -149,7 +160,7 @@ describe('保存する前の調べ', () => {
   const server = (files) => ({
     fetchText: async (u) => {
       if (!(u in files)) throw new Error(`404 ${u}`);
-      return files[u];
+      return { text: files[u], url: u };
     },
     fetchBytes: async (u) => files[u],
   });
@@ -166,6 +177,21 @@ describe('保存する前の調べ', () => {
     expect(r).toMatchObject({ ok: true, duration: 7.5, width: 1920, height: 1080, bytes: Math.round((3000000 * 7.5) / 8) });
     expect(r.hosts.sort()).toEqual(['cdn.example', 'keys.example', 'seg.example', 'site.example']);
     expect(r.covers).toContain('https://site.example/v/lo/index.m3u8');
+  });
+
+  it('転送されたプレイリストの相対 URI は、転送後の URL を基準に解決する', async () => {
+    const r = await inspectMedia(
+      { url: 'https://site.example/v/index.m3u8', kind: 'hls' },
+      {
+        fetchText: async (u) => ({ text: vod('#EXT-X-MAP:URI="init.mp4"'), url: u.replace('site.example/v/', 'cdn.example/moved/') }),
+        fetchBytes: async (u) => {
+          if (u !== 'https://cdn.example/moved/init.mp4') throw new Error(`wrong base: ${u}`);
+          return initSegment('avc1');
+        },
+      },
+    );
+    expect(r.ok).toBe(true);
+    expect(r.hosts).toContain('cdn.example');
   });
 
   it('DRM の鍵・ライブ・暗号化された初期化セグメント・YouTube を理由つきで断る', async () => {

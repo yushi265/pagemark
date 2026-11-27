@@ -10,7 +10,12 @@ export async function inspectMedia({ url, kind }, { fetchText, fetchBytes }) {
   const hosts = new Set([hostOf(url)]);
   if (kind === 'mp4') return { ok: true, hosts: [...hosts], covers: [] };
 
-  const top = parsePlaylist(await fetchText(url), url);
+  // 転送された先のプレイリストの相対 URI は、転送後の URL を基準に解決する。
+  const load = async (u) => {
+    const res = await fetchText(u);
+    return parsePlaylist(res.text, res.url);
+  };
+  const top = await load(url);
   let variant = null;
   const playlists = [];
   // マスターに載っている画質ごとのプレイリストは、断るときもまとめて 1 本として扱う（別の動画として並べない）。
@@ -23,7 +28,7 @@ export async function inspectMedia({ url, kind }, { fetchText, fetchBytes }) {
     const audio = top.renditions.filter((r) => r.type === 'AUDIO' && r.groupId === variant.audioGroup);
     for (const p of [variant, ...audio]) {
       hosts.add(hostOf(p.url));
-      playlists.push(parsePlaylist(await fetchText(p.url), p.url));
+      playlists.push(await load(p.url));
     }
   } else {
     playlists.push(top);
@@ -45,6 +50,8 @@ export async function inspectMedia({ url, kind }, { fetchText, fetchBytes }) {
     ok: true,
     hosts: [...hosts],
     covers,
+    // 保存のときに、ここで確かめた画質と同じトラックを Mediabunny に選ばせる。
+    variant: variant ? { width: variant.width, height: variant.height, bandwidth: variant.bandwidth } : null,
     duration,
     width: variant?.width ?? null,
     height: variant?.height ?? null,
