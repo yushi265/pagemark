@@ -71,7 +71,7 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 .dialog form { padding: 18px; display: flex; flex-direction: column; gap: 10px; }
 .dialog h2 { font-size: 16px; margin: 0; }
-.dialog p { margin: 0; line-height: 1.6; }
+.dialog p { margin: 0; line-height: 1.6; white-space: pre-line; }
 .dialog label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-sub); }
 .dialog label input, .dialog label select { color: var(--fg); font-size: 14px; }
 .dialog label.inline { flex-direction: row; align-items: center; font-size: 14px; color: var(--fg); }

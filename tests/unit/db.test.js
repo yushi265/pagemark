@@ -105,6 +105,17 @@ describe('importRecords', () => {
   });
 });
 
+describe('表示中と別ページに置き換わったブックマーク', () => {
+  it('表示していた URL と違えば、更新も削除もしない', async () => {
+    const bm = await add('https://a.example/');
+    await expect(db.updateBookmark(bm.id, { title: 'x' }, { expectedUrl: 'https://old.example/' })).rejects.toThrow('置き換えられました');
+    await expect(db.deleteBookmark(bm.id, { expectedUrl: 'https://old.example/' })).rejects.toThrow('置き換えられました');
+    expect(await db.getBookmark(bm.id)).toMatchObject({ title: 'https://a.example/' });
+    await db.deleteBookmark(bm.id, { expectedUrl: 'https://a.example/' });
+    expect(await db.getBookmark(bm.id)).toBeUndefined();
+  });
+});
+
 describe('putLinkCheck', () => {
   it('確かめた URL と今の URL が違えば（置き換え読み込み後など）保存しない', async () => {
     const bm = await add('https://a.example/');

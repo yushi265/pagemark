@@ -88,7 +88,10 @@ export function parseExport(json) {
   if (!Array.isArray(data.folders) || !Array.isArray(data.bookmarks)) throw new ValidationError('ファイルの中身が壊れています');
 
   const folders = data.folders.map((f) => {
-    if (typeof f?.id !== 'string' || !str(f.name).trim()) throw new ValidationError('フォルダのデータが壊れています');
+    // 空文字や "__" で始まる ID は一覧の「すべて」「フォルダなし」と区別できず、選んでも中身を出せない。
+    if (typeof f?.id !== 'string' || f.id === '' || f.id.startsWith('__') || !str(f.name).trim()) {
+      throw new ValidationError('フォルダのデータが壊れています');
+    }
     return { id: f.id, name: f.name.trim(), parentId: typeof f.parentId === 'string' && f.parentId !== '' ? f.parentId : null, createdAt: time(f.createdAt, Date.now()) };
   });
   const folderIds = new Set(folders.map((f) => f.id));
@@ -104,7 +107,7 @@ export function parseExport(json) {
     try {
       record = buildBookmarkRecord({
         // 同じ ID が重なると後の項目が前の項目を上書きし、付随データが別ページのものになるため振り直す。
-        id: typeof b?.id === 'string' && !bookmarkIds.has(b.id) ? b.id : crypto.randomUUID(),
+        id: typeof b?.id === 'string' && b.id !== '' && !bookmarkIds.has(b.id) ? b.id : crypto.randomUUID(),
         url: str(b?.url),
         title: str(b?.title),
         siteName: str(b?.siteName),
@@ -144,12 +147,11 @@ export function parseExport(json) {
 
 export async function importData(db, parsed, mode) {
   if (mode !== 'add' && mode !== 'replace') throw new ValidationError('読み込み方法が不正です');
-  let { folders, entries } = parsed;
+  const { folders } = parsed;
+  let { entries } = parsed;
   if (mode === 'add') {
-    // 既存と同じ ID のブックマークを上書きしないよう、追加では新しい ID を振る。フォルダは同じ ID なら既存を使う。
+    // 既存と同じ ID のブックマークを上書きしないよう、追加では新しい ID を振る。
     entries = entries.map((e) => ({ ...e, record: { ...e.record, id: crypto.randomUUID() } }));
-    const existing = new Set((await db.listFolders()).map((f) => f.id));
-    folders = folders.filter((f) => !existing.has(f.id));
   }
   const result = await db.importRecords({ folders, entries }, mode);
   return { ...result, invalid: parsed.invalid ?? [] };

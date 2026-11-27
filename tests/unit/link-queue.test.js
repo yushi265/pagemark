@@ -114,3 +114,14 @@ describe('LinkCheckQueue と URL の差し替え', () => {
     expect(seen).toEqual(['https://old.example/', 'https://new.example/']);
   });
 });
+
+describe('LinkCheckQueue.retain', () => {
+  it('条件に合わない待機分を確かめずに捨てる', async () => {
+    const seen = [];
+    const q = new LinkCheckQueue({ concurrency: 1, check: async (it) => seen.push(it.id) });
+    q.enqueue([{ id: 'a', url: 'u' }, { id: 'b', url: 'u' }, { id: 'c', url: 'u' }]);
+    q.retain((it) => it.id !== 'b');
+    await q.whenIdle();
+    expect(seen).toEqual(['a', 'c']);
+  });
+});

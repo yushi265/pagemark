@@ -126,14 +126,20 @@ async function targetStillShowing(tab) {
 
 async function openEditor(tab, result) {
   await chrome.storage.session.set({ [noticeKey(tab.id)]: { status: result.status, bookmarkId: result.bookmark.id, at: Date.now() } });
+  const showing = await targetStillShowing(tab);
   try {
-    if (!(await targetStillShowing(tab))) throw new Error('target tab is no longer showing');
+    if (!showing) throw new Error('target tab is no longer showing');
     await chrome.action.openPopup({ windowId: tab.windowId });
     return 'popup';
   } catch {
     // 新規登録は保存済みでバッジにも出ているので、開けなくても一覧ページまで開いて作業を遮らない。
+    // 利用者がすでに別タブへ移っているなら、編集用の一覧も背面で開いてそちらの作業を奪わない。
     if (result.status === 'exists') {
-      await chrome.tabs.create({ url: chrome.runtime.getURL(`${LIST_PAGE}#edit=${result.bookmark.id}`), index: tab.index + 1 });
+      await chrome.tabs.create({
+        url: chrome.runtime.getURL(`${LIST_PAGE}#edit=${result.bookmark.id}`),
+        index: tab.index + 1,
+        active: showing,
+      });
       return 'list';
     }
     return 'none';

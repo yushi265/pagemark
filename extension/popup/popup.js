@@ -125,7 +125,7 @@ async function submit(event) {
   const title = $('title').value;
   try {
     if (state.bookmark) {
-      state.bookmark = await db.updateBookmark(state.bookmark.id, { title, folderId, favorite: state.favorite });
+      state.bookmark = await db.updateBookmark(state.bookmark.id, { title, folderId, favorite: state.favorite }, { expectedUrl: state.bookmark.url });
       showNotice('保存しました');
     } else {
       button.textContent = '登録中…';
@@ -159,7 +159,7 @@ async function remove() {
   deleteArmedUntil = 0;
   $('delete').textContent = '削除';
   try {
-    await db.deleteBookmark(state.bookmark.id);
+    await db.deleteBookmark(state.bookmark.id, { expectedUrl: state.bookmark.url });
     state.bookmark = null;
     await notifyDataChanged();
     showNotice('削除しました');

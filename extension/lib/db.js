@@ -243,13 +243,19 @@ export class PagemarkDb {
     return record;
   }
 
-  async updateBookmark(id, patch) {
+  // 画面を開いている間に別タブの置き換え読み込みで同じ ID に別ページが入ることがあるため、
+  // expectedUrl を渡されたら表示していたページと同じときだけ変更する。
+  async updateBookmark(id, patch, { expectedUrl = null } = {}) {
     const tx = this.idb.transaction(['folders', 'bookmarks', 'texts', 'grams'], 'readwrite');
     const bookmarks = tx.objectStore('bookmarks');
     const record = await bookmarks.get(id);
     if (!record) {
       abort(tx);
       throw new NotFoundError('ブックマーク');
+    }
+    if (expectedUrl !== null && record.url !== expectedUrl) {
+      abort(tx);
+      throw new ConcurrentChangeError('別の画面でこのブックマークが置き換えられました。表示を更新してください');
     }
     const next = { ...record };
     if ('title' in patch) next.title = String(patch.title ?? '').trim() || record.url;
@@ -272,8 +278,12 @@ export class PagemarkDb {
     return next;
   }
 
-  async deleteBookmark(id) {
+  async deleteBookmark(id, { expectedUrl = null } = {}) {
     const tx = this.idb.transaction(BOOKMARK_STORES, 'readwrite');
+    if (expectedUrl !== null && (await tx.objectStore('bookmarks').get(id))?.url !== expectedUrl) {
+      abort(tx);
+      throw new ConcurrentChangeError('別の画面でこのブックマークが置き換えられました。表示を更新してください');
+    }
     await deleteBookmarkRows(tx, id);
     await tx.done;
   }
@@ -326,7 +336,12 @@ export class PagemarkDb {
       if (mode === 'replace') {
         for (const store of ALL_STORES) await tx.objectStore(store).clear();
       }
-      for (const folder of folders) await tx.objectStore('folders').put(folder);
+      // 追加では、既存フォルダの有無を同じトランザクションで確かめないと、直前に別タブで消されたフォルダを
+      // 参照するだけの項目が残り、ツリーからたどれなくなる。
+      for (const folder of folders) {
+        if (mode === 'add' && (await tx.objectStore('folders').get(folder.id))) continue;
+        await tx.objectStore('folders').put(folder);
+      }
       const keyIndex = tx.objectStore('bookmarks').index('key');
       let added = 0;
       const skipped = [];

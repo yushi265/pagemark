@@ -140,6 +140,14 @@ describe('JSON 書き出し・読み込み', () => {
     })()).rejects.toThrow('書き出し中にデータが変わりました');
   });
 
+  it('一覧の固定項目と区別できないフォルダ ID は読まず、空のブックマーク ID は振り直す', () => {
+    for (const id of ['', '__all', '__root']) {
+      expect(() => parseExport({ format: 'pagemark', version: 1, folders: [{ id, name: 'X' }], bookmarks: [] })).toThrow(ValidationError);
+    }
+    const parsed = parseExport({ format: 'pagemark', version: 1, folders: [], bookmarks: [{ id: '', url: 'https://a.example/' }] });
+    expect(parsed.entries[0].record.id).not.toBe('');
+  });
+
   it('同じ ID のフォルダが複数あるファイルは読まない', () => {
     expect(() =>
       parseExport({ format: 'pagemark', version: 1, folders: [{ id: 'a', name: 'A' }, { id: 'a', name: 'B' }], bookmarks: [] }),

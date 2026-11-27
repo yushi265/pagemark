@@ -236,7 +236,7 @@ const linkQueue = new LinkCheckQueue({
       try {
         const saved = await state.db.putLinkCheck(item.id, result, item.url);
         if (saved) state.links.set(item.id, saved);
-        else linkQueue.forget(item.id);
+        else requeueCurrent(item.id);
       } catch (e) {
         setStatus(`リンクの確認結果を保存できませんでした: ${e.message}`);
       }
@@ -246,6 +246,13 @@ const linkQueue = new LinkCheckQueue({
     if (editState.id === item.id && $('edit-dialog').open) renderEditLink(item.id);
   },
 });
+
+// 確認中に URL が差し替わった項目は、スクロールなどで再描画されるまで待つと「未確認」のまま残る。
+function requeueCurrent(id) {
+  linkQueue.forget(id);
+  const bm = state.bookmarks.get(id);
+  if (bm && needsCheck(id)) linkQueue.prioritize([{ id, url: bm.url }]);
+}
 
 function needsCheck(id) {
   return state.bookmarks.has(id) && !isFresh(state.links.get(id));
@@ -314,10 +321,8 @@ function treeRow({ id, name, count, depth = 0, hasChildren = false, folder = nul
   row.dataset.id = id;
   row.setAttribute('aria-level', String(depth + 1));
   row.setAttribute('aria-selected', String(state.selected === id));
-  if (folder) {
-    row.draggable = true;
-    row.setAttribute('aria-expanded', String(state.expanded.has(id)));
-  }
+  if (folder) row.draggable = true;
+  if (folder && hasChildren) row.setAttribute('aria-expanded', String(state.expanded.has(id)));
   const twisty = document.createElement('span');
   twisty.className = 'twisty';
   twisty.dataset.action = 'toggle';
@@ -420,6 +425,7 @@ async function reloadData() {
   state.links = new Map(links.map((l) => [l.id, l]));
   // 置き換え読み込みなどで確認結果が消えた項目は、一覧を開き直さなくても確かめ直す。
   for (const id of state.bookmarks.keys()) if (!isFresh(state.links.get(id))) linkQueue.forget(id);
+  linkQueue.retain((item) => state.bookmarks.get(item.id)?.url === item.url);
   if (state.selected !== ALL && state.selected !== ROOT && !folders.some((f) => f.id === state.selected)) {
     state.selected = ALL;
   }
@@ -486,6 +492,7 @@ function openEdit(id) {
   const bm = state.bookmarks.get(id);
   if (!bm) return;
   editState.id = id;
+  editState.url = bm.url;
   editState.favorite = bm.favorite;
   $('edit-url').href = bm.url;
   $('edit-url').textContent = bm.url;
@@ -516,7 +523,7 @@ $('edit-delete').addEventListener('click', async () => {
   $('edit-dialog').close('cancel');
   if (!(await confirmDialog('ブックマークを削除', `「${bm.title}」を削除します。元に戻せません。`))) return;
   try {
-    await state.db.deleteBookmark(bm.id);
+    await state.db.deleteBookmark(bm.id, { expectedUrl: bm.url });
     dropThumb(bm.id);
     await afterMutation();
   } catch (e) {
@@ -526,14 +533,15 @@ $('edit-delete').addEventListener('click', async () => {
 $('edit-dialog').addEventListener('close', async () => {
   if ($('edit-dialog').returnValue !== 'save' || !editState.id) return;
   try {
-    await state.db.updateBookmark(editState.id, {
-      title: $('edit-title').value,
-      folderId: $('edit-folder').value || null,
-      favorite: editState.favorite,
-    });
+    await state.db.updateBookmark(
+      editState.id,
+      { title: $('edit-title').value, folderId: $('edit-folder').value || null, favorite: editState.favorite },
+      { expectedUrl: editState.url },
+    );
     await afterMutation();
   } catch (e) {
     setStatus(`保存できませんでした: ${e.message}`);
+    await reloadData();
   }
 });
 
@@ -560,24 +568,27 @@ async function renameFolder(id) {
 }
 
 async function deleteFolder(id) {
-  const folder = state.folders.find((f) => f.id === id);
-  if (!folder) return;
   let result = null;
+  let changed = false;
   while (!result) {
+    const folder = state.folders.find((f) => f.id === id);
+    if (!folder) return;
     const stats = await state.db.folderStats(id);
     const parts = [];
     if (stats.subfolderCount > 0) parts.push(`サブフォルダ ${stats.subfolderCount} 個`);
     parts.push(`ブックマーク ${stats.bookmarkCount} 件`);
+    const lead = changed ? '確認の後でフォルダの中身が変わりました。件数を確かめ直してください。\n' : '';
     const ok = await confirmDialog(
       'フォルダを削除',
-      `フォルダ「${folder.name}」を削除します。中の${parts.join('と')}も一緒に削除され、元に戻せません。`,
+      `${lead}フォルダ「${folder.name}」を削除します。中の${parts.join('と')}も一緒に削除され、元に戻せません。`,
     );
     if (!ok) return;
     try {
       result = await state.db.deleteFolder(id, stats);
     } catch (e) {
       if (e.name !== 'ConcurrentChangeError') throw e;
-      setStatus(e.message);
+      changed = true;
+      await reloadData();
     }
   }
   for (const bid of result.bookmarkIds) dropThumb(bid);
@@ -644,6 +655,7 @@ $('tree').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' || event.key === ' ') {
     event.preventDefault();
     select(id);
+    $('tree').querySelector(`.node-row[data-id="${CSS.escape(id)}"]`)?.focus();
   } else if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && row.hasAttribute('aria-expanded')) {
     event.preventDefault();
     if (event.key === 'ArrowRight') state.expanded.add(id);

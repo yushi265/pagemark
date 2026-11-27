@@ -42,6 +42,17 @@ export class LinkCheckQueue {
     this.pump();
   }
 
+  // 待機分を残したままだと、消えた項目や差し替わる前の古い URL へ無駄な要求を送ってしまう。
+  retain(keep) {
+    const drop = (list) => list.filter((it) => {
+      if (keep(it)) return true;
+      this.queued.delete(it.id);
+      return false;
+    });
+    this.urgent = drop(this.urgent);
+    this.background = drop(this.background);
+  }
+
   forget(id) {
     this.done.delete(id);
   }
