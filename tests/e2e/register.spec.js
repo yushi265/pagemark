@@ -196,6 +196,16 @@ test.describe('訪問済みバッジ', () => {
     await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
   });
 
+  test('ソース表示を挟んで戻ったときも、前の訪問を数える', async ({ context, sw, server }) => {
+    const url = `${server.origin}/article/view-source`;
+    const page = await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+    await page.goto(`view-source:${url}`);
+    await page.goto(url);
+    await page.waitForTimeout(300);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('1');
+  });
+
   test('リロードやクエリだけの変更は今開いている分の続きとして数えない', async ({ context, sw, server }) => {
     const url = `${server.origin}/article/reload`;
     const page = await openTarget(context, url);
