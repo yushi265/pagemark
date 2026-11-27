@@ -181,6 +181,19 @@ test.describe('訪問済みバッジ', () => {
     await page.goto(url);
     await page.waitForTimeout(300);
     await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('1');
+
+    // 通知を受け取る前にもう元のページへ戻っていても、エラーページを挟んだことを見落とさない。
+    await sw.evaluate(() => {
+      setTimeout(() => {
+        const until = Date.now() + 2500;
+        while (Date.now() < until);
+      }, 0);
+    });
+    await page.goto('http://127.0.0.1:1/').catch(() => {});
+    await expect.poll(() => page.evaluate(() => location.href).catch(() => '')).toBe('chrome-error://chromewebdata/');
+    await page.goto(url);
+    await page.waitForTimeout(3000);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
   });
 
   test('リロードやクエリだけの変更は今開いている分の続きとして数えない', async ({ context, sw, server }) => {
