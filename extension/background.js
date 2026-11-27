@@ -44,15 +44,18 @@ const loadKey = (tabId) => `load:${tabId}`;
 const noticeKey = (tabId) => `notice:${tabId}`;
 
 // リロードやクエリだけの変更で読み込み時刻を更新すると、直前の閲覧が「前回の訪問」に数えられてしまう。
-// ただしソース表示は view-source: を外した同じ URL で確定するので、同じページかどうかだけで続きとみなすと、ソース表示から
+// ただしソース表示は view-source: を外した URL で確定するので、同じページかどうかだけで続きとみなすと、ソース表示から
 // 戻った再訪を続きと取り違える。リロード以外で同じ URL がもう一度確定したときは新しい読み込みとして扱う。
 async function recordLoad(tabId, url, at, { committedAgain = false } = {}) {
   const key = normalizeUrl(url);
+  const prev = (await chrome.storage.session.get(loadKey(tabId)))[loadKey(tabId)];
   if (!key) {
-    await chrome.storage.session.remove(loadKey(tabId));
+    // 消すだけだと、この後に届く view-source: を外したソース表示の確定を、元のページへ戻ったものと見分けられない。
+    await chrome.storage.session.set({ [loadKey(tabId)]: { key: null, url } });
     return;
   }
-  const prev = (await chrome.storage.session.get(loadKey(tabId)))[loadKey(tabId)];
+  // ソース表示に移ったことは tabs.onUpdated が先に知らせているので、その表示の確定は閲覧の区切りのままにしておく。
+  if (prev?.key === null && prev.url === `view-source:${url}`) return;
   if (!prev || prev.key !== key || (committedAgain && prev.url === url)) {
     await chrome.storage.session.set({ [loadKey(tabId)]: { key, url, at } });
     await chrome.storage.session.remove(noticeKey(tabId));
@@ -60,6 +63,19 @@ async function recordLoad(tabId, url, at, { committedAgain = false } = {}) {
     // 閲覧開始時の URL と比べると、クエリだけ変えて元の URL へ戻ったときに同じ URL の再確定と取り違える。
     await chrome.storage.session.set({ [loadKey(tabId)]: { ...prev, url } });
   }
+}
+
+// 起動待ちの後は同じタブの通知がまとめて届き、並行に読み書きすると前の通知の記録を読む前に次の通知が判定してしまう。
+const loadQueues = new Map();
+
+function recordLoadInOrder(tabId, ...args) {
+  const done = (loadQueues.get(tabId) ?? Promise.resolve()).then(() => recordLoad(tabId, ...args));
+  const settled = done.catch(() => {});
+  loadQueues.set(tabId, settled);
+  settled.then(() => {
+    if (loadQueues.get(tabId) === settled) loadQueues.delete(tabId);
+  });
+  return done;
 }
 
 // 登録内容が変わるたびに全タブの履歴を引き直すと重いので、訪問回数はページが変わるまで使い回す。
@@ -306,7 +322,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // 今回の訪問を「前回」と数えてしまう。webNavigation はブラウザ側でナビゲーションが確定した時刻を持っている。
 async function onNavigated(details, options) {
   if (details.frameId !== 0 || details.tabId < 0) return;
-  await recordLoad(details.tabId, details.url, details.timeStamp, options);
+  await recordLoadInOrder(details.tabId, details.url, details.timeStamp, options);
   await refreshTab(details.tabId);
 }
 
@@ -321,6 +337,8 @@ chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
 
 // 読み込みの開始や URL の変更でも描き直すと、上の webNavigation の描き直しと同じ履歴検索を遷移のたびに重ねてしまう。
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
+  // 確定通知の URL からは view-source: が外れているので、表示上の URL で対象外のページへ移ったことを記録する。
+  if (changeInfo.url && !normalizeUrl(changeInfo.url)) await recordLoadInOrder(tabId, changeInfo.url);
   if (changeInfo.status === 'complete') await refreshTab(tabId);
 });
 
