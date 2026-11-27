@@ -158,7 +158,7 @@ export function finalizeBackup({ downloads, storage, settings, extensionId }, do
     const pruned = await pruneBackups(downloads, state.records, settings.backupKeep, extensionId);
     state.records = pruned.kept;
     // 古い保留が後から終わっても、それより新しい成功・失敗の表示は書き換えない。
-    if (pending.at >= (state.lastSuccessAt ?? 0)) {
+    if (pending.at >= (state.lastSuccessAt ?? 0) || state.lastSuccessAt > Date.now()) {
       state.lastSuccessAt = pending.at;
       state.lastFile = item.filename;
     }
@@ -223,7 +223,8 @@ export async function runBackup(deps) {
 
 export function nextBackupDelayMinutes(state, settings, now = Date.now()) {
   const interval = settings.backupIntervalHours * 60;
-  if (typeof state?.lastSuccessAt !== 'number') return 1;
-  const elapsed = Math.max(0, (now - state.lastSuccessAt) / 60000);
+  // 未来の成功日時（時計が進んでいた間の記録）を信じると、時計が直った後も自動バックアップが止まり続ける。
+  if (typeof state?.lastSuccessAt !== 'number' || state.lastSuccessAt > now) return 1;
+  const elapsed = (now - state.lastSuccessAt) / 60000;
   return Math.max(1, Math.ceil(interval - elapsed));
 }

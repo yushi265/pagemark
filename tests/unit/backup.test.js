@@ -294,6 +294,8 @@ describe('予定と設定', () => {
     expect(nextBackupDelayMinutes(null, s, 0)).toBe(1);
     expect(nextBackupDelayMinutes({ lastSuccessAt: 0 }, s, 60 * 60_000)).toBe(23 * 60);
     expect(nextBackupDelayMinutes({ lastSuccessAt: 0 }, s, 48 * 3600_000)).toBe(1);
+    // 時計が戻って成功日時が未来にあるときは、待たずに行う。
+    expect(nextBackupDelayMinutes({ lastSuccessAt: 10 * 3600_000 }, s, 3600_000)).toBe(1);
   });
 
   it('設定は既定値（1 日 1 回、7 世代）で、範囲外の値は既定に戻す', () => {

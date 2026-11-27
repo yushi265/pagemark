@@ -222,7 +222,11 @@ export function backupNow({ trigger = 'manual' } = {}) {
     const deps = await backupDeps();
     // 手動の保存中に鳴った定期実行や再試行が順番待ちの後にそのまま走ると、ほぼ同じ世代で古い復元点を押し出す。
     const state = await readBackupState(chrome.storage.local);
-    if (trigger === 'periodic' && nextBackupDelayMinutes(state, deps.settings) > 1) return { ok: true, skipped: true };
+    if (trigger === 'periodic' && nextBackupDelayMinutes(state, deps.settings) > 1) {
+      // 見送るだけだと、遅れて確定した成功の時刻とアラームの周期がずれたまま、次の実行が 2 周期近く先になる。
+      await scheduleBackup();
+      return { ok: true, skipped: true };
+    }
     if (trigger === 'retry' && !(state.lastError && state.lastError.at > (state.lastSuccessAt ?? -1))) {
       return { ok: true, skipped: true };
     }
@@ -246,6 +250,7 @@ async function settlePendingBackup(downloadId) {
   const ids = downloadId === undefined ? pendings.map((p) => p.downloadId) : pendings.some((p) => p.downloadId === downloadId) ? [downloadId] : [];
   for (const id of ids) {
     const result = await finalizeBackup(await backupDeps(), id);
+    if (result?.ok) await scheduleBackup();
     // onChanged で中断を知ったときも、次の周期まで待たずに再試行する。
     if (result && !result.ok && result.current) {
       await chrome.alarms.create(BACKUP_RETRY_ALARM, { delayInMinutes: BACKUP_RETRY_MINUTES });
