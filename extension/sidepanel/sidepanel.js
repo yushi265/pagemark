@@ -48,7 +48,10 @@ async function activeTab() {
   return tab ?? null;
 }
 
+// onActivated の tabId で問い合わせを省くだけでは、onUpdated や onAttached など同じ問い合わせを待つ他の経路が残るので、
+// 待つ前のここでフォームを止める。
 async function showActiveTab() {
+  editor.lock();
   const tab = await activeTab();
   state.currentKey = normalizeUrl(tab?.url);
   markCurrent();

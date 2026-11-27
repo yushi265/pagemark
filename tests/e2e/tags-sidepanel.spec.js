@@ -332,6 +332,31 @@ test('サイドパネル：タブの切り替え中に押した削除は、切�
   expect((await listBookmarks(extPage)).map((x) => x.title).sort()).toEqual(['A', 'B']);
 });
 
+test('サイドパネル：切り替え先のタブを調べている間に押した削除は、前のページを消さない', async ({ context, sw, extensionId, extPage, server }) => {
+  const a = `${server.origin}/article/A`;
+  const b = `${server.origin}/article/B`;
+  await seedBookmarks(extPage, { bookmarks: [{ title: 'A', url: a }, { title: 'B', url: b }] });
+  const { windowId, tabIds } = await openWindowWith(sw, [b, a]);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#title')).toHaveValue('A');
+  await panel.locator('#delete').click();
+  await expect(panel.locator('#delete')).toHaveText('もう一度押すと削除');
+  // 今のタブを調べる問い合わせを遅らせ、その間に前のフォームの削除を押す。
+  await panel.evaluate(() => {
+    const original = chrome.tabs.query.bind(chrome.tabs);
+    chrome.tabs.query = async (q) => {
+      if (q?.active) await new Promise((r) => setTimeout(r, 800));
+      return original(q);
+    };
+  });
+  await sw.evaluate((id) => chrome.tabs.update(id, { active: true }), tabIds[0]);
+  await panel.waitForTimeout(100);
+  await panel.locator('#delete').evaluate((el) => el.click());
+  await expect(panel.locator('#title')).toHaveValue('B');
+  await expect(panel.locator('#delete')).toHaveText('削除');
+  expect((await listBookmarks(extPage)).map((x) => x.title).sort()).toEqual(['A', 'B']);
+});
+
 test('タグの管理：書きかけの名前と統合先は、別の画面の変更で描き直しても残る', async ({ context, extensionId, extPage }) => {
   await seedBookmarks(extPage, sample());
   const page = await openList(context, extensionId);
