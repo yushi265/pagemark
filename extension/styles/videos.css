@@ -1,0 +1,23 @@
+.video-banner:not([hidden]) {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; padding: 8px 10px;
+  border-radius: var(--radius); border: 1px solid var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--bg));
+  font-size: 13px;
+}
+.video-banner button { padding: 3px 10px; font-size: 12px; }
+.videos:not([hidden]) { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
+.section-title { font-size: 13px; margin: 0; }
+.detected, .video-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.detected-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--bg-sub); font-size: 12px; }
+.detected-row .kind { font-weight: 600; flex: none; }
+.detected-row .about { flex: 1; min-width: 0; color: var(--fg-sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.detected-row.refused .about { color: var(--danger); white-space: normal; }
+.detected-row button { padding: 3px 10px; font-size: 12px; flex: none; }
+.video-row { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
+.video-row .video-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.video-row .video-status { color: var(--fg-sub); }
+.video-row .video-status.done { color: var(--ok); }
+.video-row .video-status.failed { color: var(--danger); }
+.video-row .video-status.waiting { color: var(--warn); }
+.video-row progress { width: 100%; height: 6px; }
+.video-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.video-actions button { padding: 2px 8px; font-size: 12px; }

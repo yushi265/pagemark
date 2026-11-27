@@ -1,5 +1,55 @@
 import { createServer } from 'node:http';
+import { readFileSync, existsSync } from 'node:fs';
+import { createCipheriv } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { dirname, join, basename } from 'node:path';
 import { solidPng } from './png.js';
+
+const VIDEO_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'video');
+export const VIDEO_KEY = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
+const VIDEO_IV = '000102030405060708090a0b0c0d0e0f';
+
+// tools/gen-video-fixtures.mjs で作った HLS を、配信のしかた（暗号化・Referer の確認・遅延・DRM・ライブ）を変えて返す。
+// mode は /media/<mode>/<file> の <mode>。複数の性質は + でつなぐ（例: enc+ref）。
+function videoResponse(mode, file, req) {
+  const modes = new Set(mode.split('+'));
+  if (modes.has('ref') && !(req.headers.referer ?? '').includes('/watch/')) return { status: 403 };
+  // 動画のつもりの URL が、ログインし直しを求める HTML を 200 で返す。
+  if (modes.has('html')) return { status: 200, type: 'text/html', body: Buffer.from('<!doctype html><title>login</title>') };
+  if (file === 'key.bin') return { status: 200, type: 'application/octet-stream', body: VIDEO_KEY };
+  // 拡張子は .mp4 でも、中身は MPEG-TS（別形式）を返す。
+  const path =
+    file === 'clip.mp4' ? (modes.has('ts') ? join(VIDEO_DIR, 'hls', 'segment-3-1.ts') : join(VIDEO_DIR, file)) : join(VIDEO_DIR, 'hls', basename(file));
+  if (!existsSync(path)) return { status: 404 };
+  let body = readFileSync(path);
+  const isMediaPlaylist = file.endsWith('.m3u8') && file !== 'master.m3u8';
+  // 2 つの画質の BANDWIDTH を同じにする（どちらを選ぶかを帯域だけでは決められない）。
+  if (modes.has('nores') && file === 'master.m3u8') body = Buffer.from(body.toString().replace(/,RESOLUTION=\d+x\d+/g, ''));
+  if (modes.has('tie') && file === 'master.m3u8') body = Buffer.from(body.toString().replace(/BANDWIDTH=\d+/g, 'BANDWIDTH=500000'));
+  if (isMediaPlaylist) {
+    let text = body.toString();
+    if (modes.has('enc')) text = text.replace('#EXT-X-INDEPENDENT-SEGMENTS', `#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x${VIDEO_IV}`);
+    if (modes.has('drm')) text = text.replace('#EXT-X-INDEPENDENT-SEGMENTS', '#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"');
+    if (modes.has('live')) text = text.replace('#EXT-X-PLAYLIST-TYPE:VOD\n', '').replace('#EXT-X-ENDLIST', '');
+    body = Buffer.from(text);
+  }
+  if (modes.has('enc') && file.endsWith('.ts')) {
+    const c = createCipheriv('aes-128-cbc', VIDEO_KEY, Buffer.from(VIDEO_IV, 'hex'));
+    body = Buffer.concat([c.update(body), c.final()]);
+  }
+  const type = file.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : file.endsWith('.mp4') ? 'video/mp4' : 'video/mp2t';
+  return { status: 200, type, body, delay: modes.has('slow') && file.endsWith('.ts') ? 1500 : 0 };
+}
+
+// hls.js と同じように、ページのスクリプトがマスターと最高画質のプレイリストを fetch で読み込む。
+const watchPage = (mode) => `<script>
+  (async () => {
+    const master = await (await fetch('/media/${mode}/master.m3u8')).text();
+    const variant = master.trim().split('\\n').filter((l) => !l.startsWith('#')).pop();
+    await fetch('/media/${mode}/' + variant);
+    document.title = 'loaded ${mode}';
+  })();
+</script>`;
 
 export const COLORS = {
   og: [220, 40, 40],
@@ -19,7 +69,7 @@ function listen(server) {
 }
 
 export async function startServers() {
-  const state = { video: null, counts: new Map() };
+  const state = { video: null, counts: new Map(), videoRequests: [] };
   const cdn = createServer((req, res) => {
     if (req.url === '/video.webm' && state.video) {
       res.writeHead(200, { 'Content-Type': 'video/webm', 'Content-Length': state.video.length });
@@ -55,6 +105,27 @@ export async function startServers() {
       for await (const c of req) chunks.push(c);
       state.video = Buffer.concat(chunks);
       return send(200, 'text/plain', 'ok');
+    }
+    if (p.startsWith('/media/')) {
+      const [, , mode, ...rest] = p.split('/');
+      const r = videoResponse(mode, rest.join('/'), req);
+      state.videoRequests.push({ path: p, referer: req.headers.referer ?? null, cookie: req.headers.cookie ?? null });
+      if (r.status !== 200) return send(r.status, 'text/plain', 'no');
+      const reply = () => send(200, r.type, r.body, { 'Content-Length': r.body.length });
+      if (r.delay) {
+        const timer = setTimeout(reply, r.delay);
+        req.on('close', () => clearTimeout(timer));
+        return undefined;
+      }
+      return reply();
+    }
+    if (p.startsWith('/watch/')) {
+      const mode = p.slice(7);
+      if (mode.startsWith('mp4')) {
+        const media = mode === 'mp4' ? 'plain' : mode.slice(4);
+        return page('mp4 の動画', '', `<video src="/media/${media}/clip.mp4" preload="auto" muted width="320" height="180"></video>`);
+      }
+      return send(200, 'text/html; charset=utf-8', html(`動画 ${mode}`, '', watchPage(mode)), { 'Set-Cookie': 'session=watch; Path=/' });
     }
     if (p === '/blank') return page('blank', '', '');
     if (p.startsWith('/article/')) {

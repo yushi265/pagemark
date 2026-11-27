@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { test, expect, seedBookmarks, openList, listBookmarks, SCREENSHOT_DIR } from './support/fixtures.js';
+import { test, expect, seedBookmarks, openList, listBookmarks, openWindowWith, openSidePanel, SCREENSHOT_DIR } from './support/fixtures.js';
 
 const fresh = () => ({ state: 'ok', status: 200, method: 'HEAD', checkedAt: Date.now() });
 
@@ -139,35 +139,6 @@ test('タグの管理：作成・名前変更・統合・削除が付いてい�
   await page.locator('#tags-dialog button[value="close"]').click();
   await expect(page.locator('.tag-toggle')).toHaveText(['辛い0']);
 });
-
-async function openWindowWith(sw, urls) {
-  return sw.evaluate(async (list) => {
-    const win = await chrome.windows.create({ url: list[0], focused: true });
-    for (const url of list.slice(1)) await chrome.tabs.create({ windowId: win.id, url });
-    const wait = async () => {
-      for (let i = 0; i < 100; i++) {
-        const tabs = await chrome.tabs.query({ windowId: win.id });
-        if (tabs.length === list.length && tabs.every((t) => t.status === 'complete')) return tabs;
-        await new Promise((r) => setTimeout(r, 50));
-      }
-      throw new Error('tabs did not load');
-    };
-    const tabs = await wait();
-    return { windowId: win.id, tabIds: tabs.map((t) => t.id) };
-  }, urls);
-}
-
-// 本物のサイドパネルは自動操作できないので、追う対象とは別のウィンドウに通常のページとして開く
-// （同じウィンドウのタブにすると、パネル自体がアクティブなタブになってしまう）。
-async function openSidePanel(context, sw, extensionId, windowId) {
-  const url = `chrome-extension://${extensionId}/sidepanel/sidepanel.html?windowId=${windowId}`;
-  const pagePromise = context.waitForEvent('page', (p) => p.url() === url);
-  await sw.evaluate((u) => chrome.windows.create({ url: u, focused: false, width: 380, height: 900 }), url);
-  const panel = await pagePromise;
-  await panel.setViewportSize({ width: 360, height: 900 });
-  await panel.waitForSelector('body[data-ready="true"]');
-  return panel;
-}
 
 test('サイドパネル：今のページを登録・タグ付け・星にでき、タブを切り替えると追従する', async ({ context, sw, extensionId, extPage, server }) => {
   await seedBookmarks(extPage, sample());

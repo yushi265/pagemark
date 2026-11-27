@@ -15,6 +15,7 @@ import {
   BACKUP_STATE_KEY,
   readBackupState,
 } from './lib/backup.js';
+import { createVideoService } from './lib/video-service.js';
 
 const MENU_REGISTER = 'pagemark-register';
 const MENU_OPEN_LIST = 'pagemark-open-list';
@@ -100,9 +101,9 @@ export async function getPageState(tabId, { reuseVisits = false } = {}) {
           const load = stored[loadKey(tabId)];
           return getPriorVisits(chrome.history, tab.url, load?.key === key ? load.at : undefined);
         });
-  const [visits, bookmark] = await Promise.all([visitsPromise, db.findBookmarkByUrl(tab.url)]);
+  const [visits, bookmark, media] = await Promise.all([visitsPromise, db.findBookmarkByUrl(tab.url), videos.mediaFor(tabId, key)]);
   visitsCache.set(tabId, { key, visits });
-  return { supported: true, tabId, url: tab.url, title: tab.title ?? '', key, visits, bookmark };
+  return { supported: true, tabId, url: tab.url, title: tab.title ?? '', key, visits, bookmark, media };
 }
 
 const refreshSeq = new Map();
@@ -123,7 +124,7 @@ async function refreshTab(tabId, options) {
     await Promise.all([
       chrome.action.setIcon({ tabId, path: badge.saved ? ICONS.saved : ICONS.default }),
       chrome.action.setBadgeText({ tabId, text: badge.text }),
-      chrome.action.setBadgeBackgroundColor({ tabId, color: '#b45309' }),
+      chrome.action.setBadgeBackgroundColor({ tabId, color: badge.video ? '#6d28d9' : '#b45309' }),
       chrome.action.setBadgeTextColor({ tabId, color: '#ffffff' }),
       chrome.action.setTitle({ tabId, title: badge.title }),
     ]);
@@ -141,6 +142,18 @@ async function refreshAllTabs(options) {
 function broadcastDataChanged() {
   chrome.runtime.sendMessage({ type: 'dataChanged' }).catch(() => {});
 }
+
+const videos = createVideoService({
+  getDb,
+  onMediaChanged: (tabId) => {
+    refreshTab(tabId, { reuseVisits: true });
+    chrome.runtime.sendMessage({ type: 'mediaChanged', tabId }).catch(() => {});
+  },
+  onRegistered: async () => {
+    await refreshAllTabs({ reuseVisits: true });
+    broadcastDataChanged();
+  },
+});
 
 async function flashBadge(tabId, text, color) {
   try {
@@ -371,12 +384,33 @@ async function handleMessage(message) {
     case 'dataChanged':
       await refreshAllTabs({ reuseVisits: true });
       return { ok: true };
+    case 'getPageMedia': {
+      const tab = await chrome.tabs.get(message.tabId);
+      const key = normalizeUrl(tab.url);
+      if (!key) return { supported: false, media: [] };
+      const [media, bookmark] = await Promise.all([videos.mediaFor(tab.id, key), (await getDb()).findBookmarkByUrl(tab.url)]);
+      return { supported: true, key, media, bookmarkId: bookmark?.id ?? null };
+    }
+    case 'saveVideo':
+      return videos.save(message);
+    case 'cancelVideo':
+      return videos.cancel(message.id);
+    case 'retryVideo':
+      return videos.retry(message.id);
+    case 'resumeVideos':
+      return videos.resumeWaiting();
+    case 'video:finished':
+      return videos.onFinished(message);
+    case 'video:progress':
+      return videos.onProgress(message);
     default:
       throw new Error(`unknown message: ${message?.type}`);
   }
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  // offscreen document 宛ての知らせは、そちらが答える。
+  if (message?.target === 'offscreen' || message?.type === 'videosChanged' || message?.type === 'mediaChanged') return false;
   handleMessage(message).then(
     (value) => sendResponse({ ok: true, value }),
     (e) => sendResponse({ ok: false, error: String(e?.message ?? e), name: e?.name }),
@@ -388,11 +422,16 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // 今回の訪問を「前回」と数えてしまう。webNavigation はブラウザ側でナビゲーションが確定した時刻を持っている。
 async function onNavigated(details, options) {
   if (details.frameId !== 0 || details.tabId < 0) return;
+  // 新しい文書が読み込まれたら（同じ URL の再読み込みでも）、前の文書で見つけた動画の URL はもう使えないことがある
+  // （署名付き URL）。履歴の書き換えだけなら、ページが変わったときに限って外す。
+  await videos.forgetTab(details.tabId, options?.newDocument ? null : normalizeUrl(details.url));
   await recordLoadInOrder(details.tabId, details.url, details.timeStamp, options);
   await refreshTab(details.tabId);
 }
 
-chrome.webNavigation.onCommitted.addListener((details) => onNavigated(details, { committedAgain: details.transitionType !== 'reload' }));
+chrome.webNavigation.onCommitted.addListener((details) =>
+  onNavigated(details, { committedAgain: details.transitionType !== 'reload', newDocument: true }),
+);
 // replaceState などで同じ URL のまま履歴の状態だけを書き換えるページがあり、それを新しい読み込みとみなすと今の閲覧を「前回」と数える。
 chrome.webNavigation.onHistoryStateUpdated.addListener((details) => onNavigated(details));
 // エラーページは onCommitted を伴わない。同じ通知は中止された読み込み（204・ダウンロード・停止）でも届き、そのときは元のページが
@@ -411,6 +450,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   refreshSeq.delete(tabId);
   visitsCache.delete(tabId);
+  videos.forgetTab(tabId);
   chrome.storage.session.remove([loadKey(tabId), noticeKey(tabId)]);
 });
 
@@ -462,6 +502,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 // アイコンの動作は Service Worker が起きるたびに設定から合わせ直す（ブラウザの再起動で popup の指定が manifest の値に戻るため）。
 applyToolbarMode();
 trackWindows();
+// 前回の Service Worker が保存の途中で止まっていたら、残った記録を今の様子に合わせ直して続きを始める。
+videos.pump();
 
 // ブラウザ UI のショートカットや右クリックメニューは自動操作できないため、E2E テストからは同じハンドラを直接呼ぶ。
-globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab, backupNow, scheduleBackup, applyToolbarMode };
+globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab, backupNow, scheduleBackup, applyToolbarMode, videos };

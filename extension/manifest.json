@@ -50,7 +50,11 @@
     "downloads",
     "alarms",
     "webNavigation",
-    "sidePanel"
+    "sidePanel",
+    "webRequest",
+    "offscreen",
+    "declarativeNetRequestWithHostAccess",
+    "downloads.open"
   ],
   "host_permissions": [
     "<all_urls>"

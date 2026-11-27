@@ -1,0 +1,175 @@
+import { REFUSALS, formatDuration, formatBytes } from './media-policy.js';
+import { FAILURE_MESSAGES, isActive } from './video-status.js';
+import { sendMessage } from './messaging.js';
+
+export const DEFAULT_VIDEO_DIR = 'ダウンロード\\pagemark-video';
+
+// 記録の ID が同じでも、置き換えの読み込みで別のページになっていることがあるので、ページの URL まで同じものだけを結び付ける。
+export function videosByBookmark(videos, bookmarks) {
+  const map = new Map();
+  for (const v of videos) {
+    if (bookmarks.get(v.bookmarkId)?.key !== v.pageKey) continue;
+    if (!map.has(v.bookmarkId)) map.set(v.bookmarkId, []);
+    map.get(v.bookmarkId).push(v);
+  }
+  for (const list of map.values()) list.sort((a, b) => b.createdAt - a.createdAt);
+  return map;
+}
+
+// カードのサムネイルの隅に出す印。保存の途中なら進み具合を、保存済みなら本数と長さを出す。
+export function videoChip(videos) {
+  if (!videos?.length) return null;
+  const running = videos.find((v) => v.status === 'running');
+  if (running) return { cls: 'active', text: running.downloadId != null ? '🎞 書き出し中' : `🎞 保存中 ${Math.floor((running.progress ?? 0) * 100)}%` };
+  if (videos.some((v) => v.status === 'waiting')) return { cls: 'active', text: '🎞 許可待ち' };
+  if (videos.some((v) => v.status === 'queued')) return { cls: 'active', text: '🎞 保存待ち' };
+  const done = videos.filter((v) => v.status === 'done');
+  if (done.length > 0) return { cls: '', text: ['🎞', done.length > 1 ? `${done.length} 本` : '', formatDuration(done[0].duration)].filter(Boolean).join(' ') };
+  if (videos[0].status === 'failed') return { cls: 'failed', text: '🎞 保存失敗' };
+  return null;
+}
+
+export function sizeText({ width, height, duration, bytes }) {
+  return [width && height ? `${width}×${height}` : '', formatDuration(duration), bytes ? `約 ${formatBytes(bytes)}` : '']
+    .filter(Boolean)
+    .join(' · ');
+}
+
+export function videoStatus(video) {
+  switch (video.status) {
+    case 'queued':
+      return { cls: 'queued', text: '保存を待っています' };
+    case 'waiting':
+      return { cls: 'waiting', text: '保存先フォルダの許可を待っています' };
+    case 'running':
+      return { cls: 'running', text: video.downloadId != null ? 'ダウンロードフォルダに書き出しています' : `保存中 ${Math.floor((video.progress ?? 0) * 100)}%` };
+    case 'done':
+      return {
+        cls: 'done',
+        text: video.dest?.type === 'folder' ? `保存済み（フォルダ「${video.dest.folder}」）` : `保存済み（${DEFAULT_VIDEO_DIR}）`,
+      };
+    case 'cancelled':
+      return { cls: 'cancelled', text: '中止しました' };
+    default: {
+      const reason = video.error?.reason;
+      return { cls: 'failed', text: `保存できませんでした: ${REFUSALS[reason] ?? FAILURE_MESSAGES[reason] ?? video.error?.message ?? '不明なエラー'}` };
+    }
+  }
+}
+
+function button(label, action, extra = '') {
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.textContent = label;
+  b.dataset.videoAction = action;
+  if (extra) b.className = extra;
+  return b;
+}
+
+// サイドパネルと一覧の編集ダイアログで、保存した動画の 1 行を同じ形で出す。
+export function videoRow(video, { forget = false } = {}) {
+  const li = document.createElement('li');
+  li.className = `video-row ${video.status}`;
+  li.dataset.videoId = video.id;
+  const name = document.createElement('div');
+  name.className = 'video-name';
+  name.textContent = video.filename;
+  name.title = video.filename;
+  const status = document.createElement('div');
+  const s = videoStatus(video);
+  status.className = `video-status ${s.cls}`;
+  status.textContent = [s.text, video.status === 'done' ? sizeText(video) : ''].filter(Boolean).join(' · ');
+  li.append(name, status);
+  if (video.status === 'running' && video.downloadId == null) {
+    const bar = document.createElement('progress');
+    bar.max = 1;
+    bar.value = video.progress ?? 0;
+    li.append(bar);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'video-actions';
+  if (video.status === 'done' && video.dest?.type === 'downloads') actions.append(button('開く', 'open'), button('フォルダで表示', 'show'));
+  if (isActive(video)) actions.append(button('中止', 'cancel'));
+  if (video.status === 'failed' || video.status === 'cancelled') actions.append(button('やり直す', 'retry'));
+  if (forget && !isActive(video)) actions.append(button('記録を外す', 'forget', 'danger'));
+  if (actions.children.length > 0) li.append(actions);
+  return li;
+}
+
+// 保存中の進み具合は、記録を読み直さずに行の表示だけを書き換える（offscreen から頻繁に届くため）。
+export function applyProgress(container, { id, progress }) {
+  const row = container.querySelector(`[data-video-id="${CSS.escape(id)}"]`);
+  if (!row) return;
+  const bar = row.querySelector('progress');
+  if (bar) bar.value = progress;
+  const status = row.querySelector('.video-status.running');
+  if (status) status.textContent = `保存中 ${Math.floor(progress * 100)}%`;
+}
+
+export async function runVideoAction(action, video, { db }) {
+  switch (action) {
+    case 'open':
+      return chrome.downloads.open(video.downloadId);
+    case 'show':
+      return chrome.downloads.show(video.downloadId);
+    case 'cancel':
+      return sendMessage({ type: 'cancelVideo', id: video.id });
+    case 'retry':
+      await ensureFolderPermission(db);
+      return sendMessage({ type: 'retryVideo', id: video.id });
+    case 'forget':
+      await db.deleteVideo(video.id);
+      return chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
+    default:
+      throw new Error(`unknown action: ${action}`);
+  }
+}
+
+// 保存先に選んだフォルダと、今その書き込みが許されているか。
+export async function videoFolderState(db) {
+  const handle = await db.getVideoFolder();
+  if (!handle) return { handle: null, name: DEFAULT_VIDEO_DIR, permission: 'granted' };
+  let permission;
+  try {
+    permission = await handle.queryPermission({ mode: 'readwrite' });
+  } catch {
+    permission = 'denied';
+  }
+  return { handle, name: handle.name, permission };
+}
+
+// 許可の確認ダイアログは、クリックなどの操作から数秒の間しか出せない。保存を Service Worker に頼んだ後では出せないので、その前に呼ぶ。
+export async function ensureFolderPermission(db) {
+  const handle = await db.getVideoFolder();
+  if (!handle) return true;
+  if ((await handle.queryPermission({ mode: 'readwrite' })) === 'granted') return true;
+  return (await handle.requestPermission({ mode: 'readwrite' })) === 'granted';
+}
+
+export async function chooseVideoFolder(db) {
+  const handle = await window.showDirectoryPicker({ id: 'pagemark-video', mode: 'readwrite', startIn: 'downloads' });
+  await db.setVideoFolder(handle);
+  return handle;
+}
+
+// 選んだフォルダの許可が切れているときに出す知らせ。ボタン 1 つで許可を出し直し、待っていた保存を続ける。
+export function renderPermissionBanner(el, state, { onChange }) {
+  el.replaceChildren();
+  el.hidden = !state.handle || state.permission === 'granted';
+  if (el.hidden) return;
+  const text = document.createElement('span');
+  text.textContent = `動画の保存先フォルダ「${state.name}」への書き込みの許可が切れています。`;
+  const grant = document.createElement('button');
+  grant.type = 'button';
+  grant.className = 'primary';
+  grant.textContent = '許可する';
+  grant.addEventListener('click', async () => {
+    try {
+      if ((await state.handle.requestPermission({ mode: 'readwrite' })) !== 'granted') return;
+      await sendMessage({ type: 'resumeVideos' });
+    } finally {
+      await onChange();
+    }
+  });
+  el.append(text, grant);
+}

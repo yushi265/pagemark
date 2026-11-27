@@ -1,0 +1,381 @@
+import { readFile } from 'node:fs/promises';
+import { Input, ALL_FORMATS, BufferSource } from 'mediabunny';
+import { join } from 'node:path';
+import { test, expect, openWindowWith, openSidePanel, listBookmarks, openList, SCREENSHOT_DIR } from './support/fixtures.js';
+
+// 保存した mp4 を Mediabunny で読み直し、最高画質（640×360）の映像と音声が入っているかを見る。
+async function describeMp4(bytes) {
+  const input = new Input({ formats: ALL_FORMATS, source: new BufferSource(bytes) });
+  const video = await input.getPrimaryVideoTrack();
+  const audio = await input.getPrimaryAudioTrack();
+  return {
+    format: (await input.getFormat()).name,
+    width: video?.displayWidth,
+    height: video?.displayHeight,
+    audio: Boolean(audio),
+    duration: await input.computeDuration(),
+  };
+}
+
+async function videosInDb(extPage) {
+  return extPage.evaluate(async () => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const list = await db.listVideos();
+    db.close();
+    return list;
+  });
+}
+
+async function mediaOf(sw, tabId) {
+  return sw.evaluate(async (id) => (await globalThis.pagemark.getPageState(id)).media ?? [], tabId);
+}
+
+async function badgeOf(sw, tabId) {
+  return sw.evaluate(async (id) => ({ text: await chrome.action.getBadgeText({ tabId: id }), title: await chrome.action.getTitle({ tabId: id }) }), tabId);
+}
+
+test('AES-128 で暗号化され Referer を確かめる HLS を見つけ、サイドパネルから最高画質の mp4 としてダウンロードフォルダに保存できる', async ({ context, sw, extensionId, extPage, server }) => {
+  await sw.evaluate(() => {
+    const original = chrome.downloads.download.bind(chrome.downloads);
+    globalThis.__requestedDownloads = [];
+    chrome.downloads.download = (opts) => {
+      globalThis.__requestedDownloads.push(opts);
+      return original(opts);
+    };
+  });
+  const url = `${server.origin}/watch/enc+ref`;
+  const { windowId, tabIds } = await openWindowWith(sw, [url]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const [item] = await mediaOf(sw, tabIds[0]);
+  // 画質ごとのプレイリストも読み込まれているが、マスターにまとめて 1 本として扱う。
+  expect(item).toMatchObject({ kind: 'hls', width: 640, height: 360 });
+  expect((await badgeOf(sw, tabIds[0])).text).toBe('▶');
+  expect((await badgeOf(sw, tabIds[0])).title).toContain('動画が 1 本見つかりました');
+
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#detected .detected-row')).toHaveCount(1);
+  await expect(panel.locator('#detected .detected-row')).toContainText('640×360');
+  await expect(panel.locator('#video-dest')).toContainText('pagemark-video');
+  await panel.locator('#detected button', { hasText: '保存' }).click();
+  await expect(panel.locator('#video-notice')).toHaveText('ページを登録して、動画の保存を始めました。');
+  await expect(panel.locator('#saved-videos .video-row .video-status')).toContainText('保存済み', { timeout: 60_000 });
+  await panel.locator('#videos').scrollIntoViewIfNeeded();
+  await panel.screenshot({ path: join(SCREENSHOT_DIR, 'sidepanel-video.png') });
+
+  const [bookmark] = await listBookmarks(extPage);
+  expect(bookmark.url).toBe(url);
+  const [video] = await videosInDb(extPage);
+  expect(video).toMatchObject({ bookmarkId: bookmark.id, status: 'done', kind: 'hls', width: 640, height: 360, dest: { type: 'downloads' } });
+  const [download] = await sw.evaluate((id) => chrome.downloads.search({ id }), video.downloadId);
+  expect(download.state).toBe('complete');
+  // Playwright はダウンロードを自前の一時フォルダへ GUID 名で保存するため、保存先は依頼した filename で確かめる。
+  const [requested] = await sw.evaluate(() => globalThis.__requestedDownloads);
+  expect(requested).toMatchObject({ filename: expect.stringMatching(/^pagemark-video\/127\.0\.0\.1-loaded enc\+ref-\d{8}-\d{6}\.mp4$/), saveAs: false, conflictAction: 'uniquify' });
+  expect(requested.url).toMatch(/^blob:chrome-extension:/);
+  expect(video.dest.path).toBe(download.filename);
+  const mp4 = await describeMp4(await readFile(download.filename));
+  expect(mp4).toMatchObject({ width: 640, height: 360, audio: true });
+  expect(mp4.duration).toBeGreaterThan(5.5);
+
+  // セグメントと鍵の取得に、ページが送っていた Referer と Cookie が付いている。
+  const fromExtension = server.state.videoRequests.filter((r) => /segment-3-|key\.bin/.test(r.path));
+  expect(fromExtension.length).toBeGreaterThan(0);
+  for (const r of fromExtension) expect(r.referer).toBe(url);
+  expect(fromExtension.every((r) => r.cookie === 'session=watch')).toBe(true);
+  // 一時ファイルは片付き、仕事が終わった offscreen document は閉じている。
+  await expect.poll(() => sw.evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length)).toBe(0);
+
+  const list = await openList(context, extensionId);
+  await expect(list.locator('.card .video-chip')).toHaveText(/0:06/);
+});
+
+test('DRM 付きとライブ配信の HLS は、理由を出して保存させない', async ({ context, sw, extensionId, server }) => {
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/drm`, `${server.origin}/watch/live`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.reason), { timeout: 15_000 }).toEqual(['drm']);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[1])).map((m) => m.reason), { timeout: 15_000 }).toEqual(['live']);
+  expect((await badgeOf(sw, tabIds[0])).text).toBe('');
+  expect((await badgeOf(sw, tabIds[0])).title).toContain('このページの動画は保存できません');
+
+  await sw.evaluate((id) => chrome.tabs.update(id, { active: true }), tabIds[0]);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#detected .detected-row')).toHaveText(/著作権保護（DRM）付きの動画は保存できません/);
+  await expect(panel.locator('#detected button')).toHaveCount(0);
+  await sw.evaluate((id) => chrome.tabs.update(id, { active: true }), tabIds[1]);
+  await expect(panel.locator('#detected .detected-row')).toHaveText(/ライブ配信の保存にはまだ対応していません/);
+  await expect(panel.locator('#detected button')).toHaveCount(0);
+
+  // 画面を通さずに頼まれても、Service Worker が断る。
+  const [item] = await mediaOf(sw, tabIds[1]);
+  const error = await sw.evaluate(
+    ({ tabId, mediaId }) => globalThis.pagemark.videos.save({ tabId, mediaId }).then(() => null, (e) => e.message),
+    { tabId: tabIds[1], mediaId: item.id },
+  );
+  expect(error).toBe('ライブ配信の保存にはまだ対応していません');
+});
+
+test('選んだフォルダへ mp4 の直リンクを保存でき、同じ名前があれば別の名前にする', async ({ context, sw, extensionId, extPage, server }) => {
+  // 本物のフォルダ選択ダイアログは自動操作できないので、OPFS のフォルダを「選んだフォルダ」として置く。
+  await extPage.evaluate(async () => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const root = await navigator.storage.getDirectory();
+    await db.setVideoFolder(await root.getDirectoryHandle('chosen', { create: true }));
+    db.close();
+  });
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => `${m.kind}:${m.status}`), { timeout: 15_000 }).toEqual(['mp4:ok']);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#video-dest')).toContainText('保存先: chosen');
+  const fixture = await readFile(new URL('./fixtures/video/clip.mp4', import.meta.url));
+  // これから 20 秒の間に保存したときと同じ名前のファイルを、利用者のファイルとして先に置いておく。上書きせず別の名前にすることを確かめる。
+  const pageUrl = `${server.origin}/watch/mp4`;
+  const mine = await extPage.evaluate(async (url) => {
+    const { videoFileName } = await import('/lib/media-policy.js');
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('chosen');
+    const names = [];
+    for (let i = 0; i < 20; i++) {
+      const name = videoFileName({ pageUrl: url, title: 'mp4 の動画', at: Date.now() + i * 1000 });
+      const w = await (await dir.getFileHandle(name, { create: true })).createWritable();
+      await w.write('mine');
+      await w.close();
+      names.push(name);
+    }
+    return names;
+  }, pageUrl);
+
+  // 保存し終わった動画は、同じページでもう一度保存できる。
+  for (let i = 1; i <= 2; i++) {
+    await panel.locator('#detected button', { hasText: '保存' }).click();
+    await expect(panel.locator('#saved-videos .video-row')).toHaveCount(i);
+    await expect(panel.locator('#saved-videos .video-status').first()).toContainText('保存済み（フォルダ「chosen」）', { timeout: 30_000 });
+  }
+  const videos = (await videosInDb(extPage)).sort((a, b) => a.createdAt - b.createdAt);
+  expect(videos.map((v) => v.status)).toEqual(['done', 'done']);
+  expect(videos[0]).toMatchObject({ kind: 'mp4', width: 320, height: 180, bytes: fixture.length, dest: { type: 'folder', folder: 'chosen' } });
+  expect(videos[0].filename).toMatch(/ \(2\)\.mp4$/);
+  expect(mine).toContain(videos[0].filename.replace(' (2).mp4', '.mp4'));
+  const files = await extPage.evaluate(async () => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('chosen');
+    const out = {};
+    for await (const [name, handle] of dir.entries()) out[name] = (await handle.getFile()).size;
+    return out;
+  });
+  expect(files).toEqual({
+    ...Object.fromEntries(mine.map((n) => [n, 4])),
+    [videos[0].filename]: fixture.length,
+    [videos[1].filename]: fixture.length,
+  });
+});
+
+test('保存を中止すると書きかけのファイルを残さず、止まって残った保存は「中断」にしてやり直せる', async ({ context, sw, extensionId, extPage, server }) => {
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/slow`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#detected button', { hasText: '保存' }).click();
+  await expect(panel.locator('#saved-videos progress')).toHaveCount(1, { timeout: 15_000 });
+  await panel.locator('#saved-videos button', { hasText: '中止' }).click();
+  await expect(panel.locator('#saved-videos .video-status')).toHaveText('中止しました');
+  await expect.poll(() => sw.evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length)).toBe(0);
+  expect(await sw.evaluate(() => chrome.downloads.search({}))).toEqual([]);
+
+  // offscreen document が途中で閉じられた（ブラウザの終了などの）後に Service Worker が起きた場合を再現する。
+  await panel.locator('#saved-videos button', { hasText: 'やり直す' }).click();
+  await expect.poll(async () => (await videosInDb(extPage))[0].progress, { timeout: 15_000 }).toBeGreaterThan(0);
+  await sw.evaluate(() => chrome.offscreen.closeDocument());
+  await sw.evaluate(() => globalThis.pagemark.videos.pump());
+  await expect(panel.locator('#saved-videos .video-status')).toHaveText('保存できませんでした: 保存の途中でブラウザか拡張が止まりました');
+  const [video] = await videosInDb(extPage);
+  expect(video.status).toBe('failed');
+});
+
+async function chooseOpfsFolder(extPage, name = 'chosen') {
+  await extPage.evaluate(async (dirName) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const root = await navigator.storage.getDirectory();
+    await db.setVideoFolder(await root.getDirectoryHandle(dirName, { create: true }));
+    db.close();
+  }, name);
+}
+
+async function opfsFiles(extPage, name = 'chosen') {
+  return extPage.evaluate(async (dirName) => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(dirName);
+    const out = [];
+    for await (const [file] of dir.entries()) out.push(file);
+    return out.sort();
+  }, name);
+}
+
+async function saveFirstMedia(sw, tabId) {
+  return sw.evaluate(async (id) => {
+    const { media } = await globalThis.pagemark.getPageState(id);
+    return (await globalThis.pagemark.videos.save({ tabId: id, mediaId: media[0].id })).video.id;
+  }, tabId);
+}
+
+test('一覧：動画を保存したカードに印が出て「動画あり」で絞り込め、記録を外したりブックマークを消したりしてもファイルは残る', async ({ context, sw, extensionId, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`, `${server.origin}/article/動画なし`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  await sw.evaluate(async (id) => {
+    const tab = await chrome.tabs.get(id);
+    await globalThis.pagemark.onCommand('register-page', tab);
+  }, tabIds[1]);
+  await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
+
+  const page = await openList(context, extensionId);
+  await expect(page.locator('.card')).toHaveCount(2);
+  const videoCard = page.locator('.card', { hasText: 'mp4 の動画' });
+  await expect(videoCard.locator('.video-chip')).toHaveText('🎞 0:06');
+  await expect(page.locator('.card', { hasText: '動画なし' }).locator('.video-chip')).toBeHidden();
+  await expect(page.locator('#video-count')).toHaveText('1');
+  await page.screenshot({ path: join(SCREENSHOT_DIR, 'list-video.png') });
+  await page.locator('#video-filter').click();
+  await expect(page.locator('.card')).toHaveCount(1);
+  await expect(page.locator('#status')).toHaveText('1 件（動画あり）');
+
+  await videoCard.locator('[data-action="edit"]').click();
+  await expect(page.locator('#edit-videos .video-row')).toHaveCount(1);
+  await expect(page.locator('#edit-videos .video-status')).toContainText('保存済み（フォルダ「chosen」） · 320×180 · 0:06');
+  await page.locator('#edit-videos button', { hasText: '記録を外す' }).click();
+  await expect(page.locator('#edit-videos-field')).toBeHidden();
+  await page.locator('#edit-cancel').click();
+  await expect(page.locator('.card')).toHaveCount(0);
+  await expect(page.locator('#empty')).toHaveText('動画を保存したブックマークはありません');
+  const [file] = await opfsFiles(extPage);
+  expect(file).toMatch(/\.mp4$/);
+
+  // ブックマークを消すと動画の記録も外れるが、保存したファイルは消さない。
+  await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
+  await page.locator('#video-filter').click();
+  await videoCard.locator('[data-action="edit"]').click();
+  await page.locator('#edit-delete').click();
+  await page.locator('#confirm-ok').click();
+  await expect(page.locator('.card')).toHaveCount(1);
+  expect(await videosInDb(extPage)).toEqual([]);
+  expect(await opfsFiles(extPage)).toHaveLength(2);
+});
+
+// 許可の状態は自動操作では変えられないので、ページの中の queryPermission を「許可が切れた」答えに差し替える。
+// requestPermission は確認ダイアログで「許可」を押したことにする。offscreen document は本物の許可（OPFS なので常に許可）のまま。
+function expirePermission() {
+  const proto = FileSystemHandle.prototype;
+  const query = proto.queryPermission;
+  globalThis.__expired = true;
+  proto.queryPermission = function (opts) {
+    return globalThis.__expired ? Promise.resolve('prompt') : query.call(this, opts);
+  };
+  proto.requestPermission = async function () {
+    globalThis.__expired = false;
+    return 'granted';
+  };
+}
+
+test('保存先フォルダの許可が切れたら一覧とサイドパネルで知らせ、ボタン 1 つで許可を出し直すと待っていた保存が進む', async ({ context, sw, extensionId, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  // 一度保存した記録を、許可が切れていたために止まった保存（offscreen が「許可が要る」と答えたとき）の状態に書き換える。
+  const id = await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage))[0].status, { timeout: 30_000 }).toBe('done');
+  await extPage.evaluate(async (videoId) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const v = await db.getVideo(videoId);
+    await db.idb.put('videos', { ...v, status: 'waiting', error: { reason: 'permission' }, dest: null, progress: 0 });
+    db.close();
+  }, id);
+
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  const list = await openList(context, extensionId);
+  for (const page of [panel, list]) await page.evaluate(expirePermission);
+  await list.evaluate(() => globalThis.pagemarkList.reloadData());
+  await expect(list.locator('#video-permission')).toContainText('動画の保存先フォルダ「chosen」への書き込みの許可が切れています。');
+  await expect(list.locator('.card .video-chip')).toHaveText('🎞 許可待ち');
+  // 一覧は同じウィンドウのタブとして開くので、パネルが追う動画のタブを前に戻す。
+  await sw.evaluate((tabId) => chrome.tabs.update(tabId, { active: true }), tabIds[0]);
+  await expect(panel.locator('#video-permission')).toBeVisible();
+  await expect(panel.locator('#saved-videos .video-status')).toHaveText('保存先フォルダの許可を待っています');
+
+  await panel.locator('#video-permission button', { hasText: '許可する' }).click();
+  await expect(panel.locator('#video-permission')).toBeHidden();
+  await expect(panel.locator('#saved-videos .video-status')).toContainText('保存済み（フォルダ「chosen」）', { timeout: 30_000 });
+  expect(await opfsFiles(extPage)).toHaveLength(2);
+});
+
+test('続けて頼んだ保存は前の保存の後に順に進み、帯域が同じ画質では確かめた画質（大きいほう）を保存する', async ({ sw, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/tie`, `${server.origin}/watch/mp4`]);
+  for (const id of tabIds) await expect.poll(async () => (await mediaOf(sw, id)).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  expect((await mediaOf(sw, tabIds[0]))[0]).toMatchObject({ width: 640, height: 360 });
+  await saveFirstMedia(sw, tabIds[0]);
+  await saveFirstMedia(sw, tabIds[1]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => `${v.kind}:${v.status}`).sort(), { timeout: 30_000 }).toEqual(['hls:done', 'mp4:done']);
+  const hls = (await videosInDb(extPage)).find((v) => v.kind === 'hls');
+  expect(hls).toMatchObject({ width: 640, height: 360 });
+});
+
+for (const [mode, what] of [
+  ['html', 'ログイン画面などの HTML'],
+  ['ts', '拡張子だけ .mp4 の別形式の動画'],
+]) {
+  test(`mp4 の直リンクが${what}を返したら、保存済みにせずファイルも残さない`, async ({ sw, extPage, server }) => {
+    await chooseOpfsFolder(extPage);
+    const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4+${mode}`]);
+    await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.kind), { timeout: 15_000 }).toEqual(['mp4']);
+    await saveFirstMedia(sw, tabIds[0]);
+    await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['failed']);
+    expect((await videosInDb(extPage))[0].error.message).toBe('取得した中身が動画（mp4）ではありませんでした');
+    expect(await opfsFiles(extPage)).toEqual([]);
+  });
+}
+
+test('RESOLUTION の無いマスタープレイリストも保存でき、同じ URL を再読み込みすると前の文書で見つけた動画を外す', async ({ sw, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/nores`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const [before] = await mediaOf(sw, tabIds[0]);
+  await sw.evaluate((id) => chrome.tabs.reload(id), tabIds[0]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.id), { timeout: 15_000 }).not.toContain(before.id);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
+  expect((await videosInDb(extPage))[0]).toMatchObject({ width: 640, height: 360 });
+});
+
+test('動画を保存している途中のブックマークとそのフォルダは消せない', async ({ sw, extPage, server }) => {
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/slow`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const id = await saveFirstMedia(sw, tabIds[0]);
+  const errors = await extPage.evaluate(async (videoId) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const video = await db.getVideo(videoId);
+    const folder = await db.createFolder({ name: '動画' });
+    await db.updateBookmark(video.bookmarkId, { folderId: folder.id });
+    const out = [];
+    for (const run of [() => db.deleteBookmark(video.bookmarkId), () => db.deleteFolder(folder.id)]) out.push(await run().then(() => 'deleted', (e) => e.name));
+    db.close();
+    return out;
+  }, id);
+  expect(errors).toEqual(['VideoBusyError', 'VideoBusyError']);
+  expect(await listBookmarks(extPage)).toHaveLength(1);
+  await sw.evaluate((videoId) => globalThis.pagemark.videos.cancel(videoId), id);
+});
+
+test('公開のページの動画を保存する間は、拡張から LAN 内への要求をブラウザの規則で止める', async ({ sw, server }) => {
+  const result = await sw.evaluate(async (url) => {
+    const tryFetch = () => fetch(url).then(() => 'ok', () => 'blocked');
+    await globalThis.pagemark.videos.setLanBlock(true);
+    // 転送の各段もこの規則を通るが、テストサーバーは公開のホストを用意できないので、直接の要求で確かめる。
+    const direct = await tryFetch();
+    await globalThis.pagemark.videos.setLanBlock(false);
+    const after = await tryFetch();
+    return { direct, after };
+  }, `${server.origin}/status/301`);
+  expect(result).toEqual({ direct: 'blocked', after: 'ok' });
+});
