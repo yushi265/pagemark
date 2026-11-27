@@ -6,7 +6,7 @@ export const BACKUP_RETRY_MINUTES = 15;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
 
 export function emptyBackupState() {
-  return { records: [], pending: null, lastSuccessAt: null, lastAttemptAt: null, lastError: null, lastFile: null };
+  return { records: [], pendings: [], lastSuccessAt: null, lastAttemptAt: null, lastError: null, lastFile: null };
 }
 
 export function backupFilename(now) {
@@ -34,19 +34,22 @@ export function isSameBackup(item, rec, extensionId) {
   );
 }
 
+// 手で消した・移したバックアップまで世代に数えると、まだ使える古い復元点を先に消してしまうので、
+// 実在して自分のものと確かめられた記録だけを数える。
 export async function pruneBackups(downloads, records, keep, extensionId) {
-  const { remove, keep: kept } = planPrune(records, keep);
+  const live = [];
+  const forgotten = [];
+  for (const rec of records) {
+    const [item] = await downloads.search({ id: rec.downloadId });
+    if (isSameBackup(item, rec, extensionId) && item.exists !== false) live.push(rec);
+    else forgotten.push(rec);
+  }
+  const { remove, keep: kept } = planPrune(live, keep);
   const retry = [];
   const removed = [];
-  const forgotten = [];
   for (const rec of remove) {
-    const [item] = await downloads.search({ id: rec.downloadId });
-    if (!isSameBackup(item, rec, extensionId)) {
-      forgotten.push(rec);
-      continue;
-    }
     try {
-      if (item.exists !== false) await downloads.removeFile(rec.downloadId);
+      await downloads.removeFile(rec.downloadId);
     } catch {
       // ロック中などで消せなかったファイルの記録を捨てると二度と消せなくなるので、確かに無いと分かるまで残す。
       const [after] = await downloads.search({ id: rec.downloadId });
@@ -114,13 +117,19 @@ export function finalizeBackup(deps, downloadId) {
 
 async function doFinalize({ downloads, storage, settings, extensionId }, downloadId) {
   const state = await loadState(storage);
-  const pending = state.pending;
-  if (!pending || pending.downloadId !== downloadId) return null;
+  const pending = state.pendings.find((p) => p.downloadId === downloadId);
+  if (!pending) return null;
   const [item] = await downloads.search({ id: downloadId });
   if (!item || item.state === 'in_progress') return null;
+  state.pendings = state.pendings.filter((p) => p.downloadId !== downloadId);
   if (item.state === 'interrupted') {
-    state.pending = null;
     state.lastError = { at: pending.at, message: `保存が中断されました（${item.error ?? '理由不明'}）` };
+    await storage.set({ [BACKUP_STATE_KEY]: state });
+    return { ok: false, error: state.lastError.message };
+  }
+  // 確定前に履歴が消えて ID が別のダウンロードに再利用されていたら、それをバックアップとして記録しない。
+  if (pending.startTime && (item.startTime !== pending.startTime || item.byExtensionId !== extensionId)) {
+    state.lastError = { at: pending.at, message: '保存したバックアップをダウンロード履歴で見つけられませんでした' };
     await storage.set({ [BACKUP_STATE_KEY]: state });
     return { ok: false, error: state.lastError.message };
   }
@@ -130,8 +139,7 @@ async function doFinalize({ downloads, storage, settings, extensionId }, downloa
   ];
   const pruned = await pruneBackups(downloads, state.records, settings.backupKeep, extensionId);
   state.records = pruned.kept;
-  state.pending = null;
-  state.lastSuccessAt = pending.at;
+  state.lastSuccessAt = Math.max(state.lastSuccessAt ?? 0, pending.at);
   state.lastError = null;
   state.lastFile = item.filename;
   await storage.set({ [BACKUP_STATE_KEY]: state });
@@ -164,17 +172,33 @@ export async function runBackup(deps) {
     return fail(String(e?.message ?? e));
   }
   // 待っている間に Service Worker が止まっても完了を記録できるよう、待つ前に保留として残す。
+  // 前の保存がまだ終わっていないこともあるので、上書きせず並べて持つ（上書きすると後で終わった分が世代管理から漏れる）。
+  const [started] = await downloads.search({ id: downloadId });
   const state = await loadState(storage);
   state.lastAttemptAt = startedAt;
-  state.pending = { downloadId, at: startedAt, count };
+  state.pendings = [...state.pendings, { downloadId, at: startedAt, count, startTime: started?.startTime ?? null }];
   await storage.set({ [BACKUP_STATE_KEY]: state });
+  const settle = async () => {
+    const result = await finalizeBackup(deps, downloadId);
+    if (result) return result;
+    // onChanged 側が先に確定させていた場合も、記録に載っていれば成功として扱う。
+    const after = await loadState(storage);
+    if (after.records.some((r) => r.downloadId === downloadId && r.at === startedAt)) {
+      return { ok: true, filename: after.lastFile, count, removed: 0 };
+    }
+    return null;
+  };
   try {
     await waitForDownload(downloads, downloadId, deps.downloadTimeoutMs);
   } catch (e) {
-    if (String(e?.message).startsWith('保存が中断')) return (await finalizeBackup(deps, downloadId)) ?? fail(e.message);
-    return { ok: false, error: `${e.message}（完了したら記録します）`, pending: true };
+    if (String(e?.message).startsWith('保存が中断')) return (await settle()) ?? fail(e.message);
+    const message = `保存がまだ終わっていません（終わったら記録します）: ${e.message}`;
+    const waiting = await loadState(storage);
+    waiting.lastError = { at: startedAt, message };
+    await storage.set({ [BACKUP_STATE_KEY]: waiting });
+    return { ok: false, error: message, pending: true };
   }
-  return (await finalizeBackup(deps, downloadId)) ?? fail('保存の記録に失敗しました');
+  return (await settle()) ?? fail('保存の記録に失敗しました');
 }
 
 export function nextBackupDelayMinutes(state, settings, now = Date.now()) {

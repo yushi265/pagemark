@@ -173,6 +173,7 @@ function createCard(item) {
 function updateCard(card, item) {
   const bm = state.bookmarks.get(item.id);
   if (!bm) return;
+  card.dataset.url = bm.url;
   const [thumbLink, body, tools] = card.children;
   thumbLink.href = bm.url;
   const title = body.querySelector('.title');
@@ -738,14 +739,14 @@ $('grid').addEventListener('click', async (event) => {
   const id = button.closest('.card')?.dataset.id;
   if (!id) return;
   // 再描画前の古いカードを押したときに、置き換わった別ページを変えないよう、カードに出ていた URL で照合する。
-  if (button.dataset.action === 'star') await toggleFavorite(id, button.closest('.card').querySelector('.title').href);
+  if (button.dataset.action === 'star') await toggleFavorite(id, button.closest('.card').dataset.url);
   else if (button.dataset.action === 'edit') openEdit(id);
 });
 
 $('grid').addEventListener('dragstart', (event) => {
   const card = event.target.closest('.card');
   if (!card) return;
-  dragging = { type: 'bookmark', id: card.dataset.id, url: card.querySelector('.title').href };
+  dragging = { type: 'bookmark', id: card.dataset.id, url: card.dataset.url };
   card.classList.add('dragging');
   event.dataTransfer.setData(DRAG_BOOKMARK, card.dataset.id);
   const bm = state.bookmarks.get(card.dataset.id);

@@ -8,13 +8,16 @@ export const LOAD_MATCH_WINDOW_MS = 1000;
 // いちばん近い訪問を今回の分とみなす。広い幅で通知より前の訪問を先に選ぶと、まだ記録されていない今回の代わりに
 // 直前の前回を落としてしまうため、前へさかのぼるのは Service Worker の起動遅れぶんの狭い幅に限る。
 const SAME_MOMENT_MS = 50;
+// 読み込みの遅いサーバーでは訪問の記録が通知より数秒後になる。それより後は別タブなどで開いた後の訪問で、
+// 今回の候補に入れると直前の本当の今回分を押しのけてしまう。
+const LATE_COMMIT_MS = 30_000;
 
 export function currentVisitCutoff(visitTimes, loadStartedAt) {
   if (typeof loadStartedAt !== 'number') return null;
   const nearest = (list) => list.reduce((best, t) => (best === null || Math.abs(t - loadStartedAt) < Math.abs(best - loadStartedAt) ? t : best), null);
-  const current = nearest(visitTimes.filter((t) => t >= loadStartedAt - SAME_MOMENT_MS));
+  const current = nearest(visitTimes.filter((t) => t >= loadStartedAt - SAME_MOMENT_MS && t <= loadStartedAt + LATE_COMMIT_MS));
   if (current !== null) return Math.min(loadStartedAt, current);
-  const late = nearest(visitTimes.filter((t) => t >= loadStartedAt - LOAD_MATCH_WINDOW_MS));
+  const late = nearest(visitTimes.filter((t) => t >= loadStartedAt - LOAD_MATCH_WINDOW_MS && t < loadStartedAt));
   return late === null ? loadStartedAt : late;
 }
 

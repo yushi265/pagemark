@@ -232,9 +232,13 @@ export function backupNow() {
 
 async function settlePendingBackup(downloadId) {
   const state = (await chrome.storage.local.get(BACKUP_STATE_KEY))[BACKUP_STATE_KEY];
-  const id = downloadId ?? state?.pending?.downloadId;
-  if (id === undefined || id === null || state?.pending?.downloadId !== id) return;
-  await finalizeBackup(await backupDeps(), id);
+  const pendings = state?.pendings ?? [];
+  const ids = downloadId === undefined ? pendings.map((p) => p.downloadId) : pendings.some((p) => p.downloadId === downloadId) ? [downloadId] : [];
+  for (const id of ids) {
+    const result = await finalizeBackup(await backupDeps(), id);
+    // onChanged で中断を知ったときも、次の周期まで待たずに再試行する。
+    if (result && !result.ok) await chrome.alarms.create(BACKUP_RETRY_ALARM, { delayInMinutes: BACKUP_RETRY_MINUTES });
+  }
 }
 
 async function handleMessage(message) {
@@ -306,6 +310,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: MENU_REGISTER, title: 'このページを pagemark に登録', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
   chrome.contextMenus.create({ id: MENU_OPEN_LIST, title: 'pagemark の一覧を開く', contexts: ['action'] });
+  await settlePendingBackup();
   await scheduleBackup();
   await refreshAllTabs();
 });

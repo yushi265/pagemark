@@ -30,6 +30,10 @@ describe('aggregateVisits', () => {
     expect(aggregateVisits([v(1, load - 1400)], load)).toEqual({ count: 1, lastVisitTime: load - 1400 });
   });
 
+  it('ずっと後に別タブで開いた訪問を、今回の分と取り違えない', () => {
+    expect(aggregateVisits([v(1, load - 500), v(2, load + 120_000)], load)).toEqual({ count: 0, lastVisitTime: null });
+  });
+
   it('再読み込みの訪問は数えない', () => {
     const result = aggregateVisits([v(1, 1000), { visitId: '2', visitTime: 2000, transition: 'reload' }], load);
     expect(result).toEqual({ count: 1, lastVisitTime: 1000 });

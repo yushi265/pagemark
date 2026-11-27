@@ -100,10 +100,15 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
   });
 
   $('import').addEventListener('click', () => $('import-file').click());
+  // 大きなファイルを読んでいる間に次のファイルを選ぶと、2 つの処理が同じダイアログの選択を共有し、
+  // 表示していない方のファイルで置き換えてしまうため、終わるまで次の読み込みを受け付けない。
+  let importing = false;
   $('import-file').addEventListener('change', async () => {
     const file = $('import-file').files[0];
     $('import-file').value = '';
-    if (!file) return;
+    if (!file || importing) return;
+    importing = true;
+    $('import').disabled = true;
     try {
       setStatus('ファイルを確認中…');
       const parsed = parseExport(await file.text());
@@ -133,6 +138,9 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       setStatus(`${result.added.toLocaleString()} 件を読み込みました${notes.length ? `（${notes.join('、')}）` : ''}`);
     } catch (e) {
       setStatus(`読み込めませんでした: ${e.message}`);
+    } finally {
+      importing = false;
+      $('import').disabled = false;
     }
   });
 }

@@ -72,13 +72,15 @@ function cleanName(name) {
 export function buildBookmarkRecord(input, { now = Date.now(), thumbKind = null } = {}) {
   const key = normalizeUrl(input.url);
   if (!key) throw new ValidationError('http(s) のページだけ登録できます');
-  const title = String(input.title ?? '').trim() || input.url;
+  // 書き出しファイルなど手書きの URL をそのまま持つと、リンクの href（ブラウザが整えた形）と食い違う。
+  const url = new URL(input.url).href;
+  const title = String(input.title ?? '').trim() || url;
   return {
     id: input.id ?? newId(),
-    url: input.url,
+    url,
     key,
     title,
-    siteName: String(input.siteName ?? '').trim() || hostnameOf(input.url),
+    siteName: String(input.siteName ?? '').trim() || hostnameOf(url),
     folderId: input.folderId ?? null,
     favorite: Boolean(input.favorite),
     createdAt: input.createdAt ?? now,

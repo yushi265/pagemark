@@ -27,6 +27,11 @@ describe('重複登録の判定', () => {
     expect(await db.findBookmarkByUrl('chrome://newtab')).toBeNull();
   });
 
+  it('URL はブラウザがリンクに使う形（ルートのスラッシュ・空白のエンコード）にそろえて保存する', async () => {
+    expect((await add('https://example.com')).url).toBe('https://example.com/');
+    expect((await add('https://example.org/a b')).url).toBe('https://example.org/a%20b');
+  });
+
   it('http(s) 以外は登録できない', async () => {
     await expect(add('chrome://settings')).rejects.toBeInstanceOf(ValidationError);
   });
