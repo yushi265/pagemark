@@ -1,9 +1,12 @@
 import { buildBookmarkRecord, ValidationError } from './db.js';
 import { truncateUtf8, MAX_TEXT_BYTES } from './search-index.js';
 import { sanitizeSettings } from './settings.js';
+import { cleanTagName, uniqueTagNames } from './tags.js';
 
 export const EXPORT_FORMAT = 'pagemark';
-export const EXPORT_VERSION = 1;
+export const EXPORT_VERSION = 2;
+// 版 1 はタグが無いだけなので、そのまま読める。
+const READABLE_VERSIONS = [1, 2];
 
 async function blobToBase64(blob) {
   const bytes = new Uint8Array(await blob.arrayBuffer());
@@ -22,16 +25,21 @@ function base64ToBlob(data, type) {
 
 // 数千件・サムネイル込みを 1 つの文字列や文字列の配列で持つとメモリを圧迫するため、件ごとに Blob にして連ねる（大きな Blob はブラウザがディスクへ逃がせる）。
 export async function exportData(db, { now = Date.now(), settings = null } = {}) {
-  const { folders, bookmarks } = await db.snapshotIndex();
+  const { folders, tags, bookmarks } = await db.snapshotIndex();
+  // タグの ID は読み込み先で名前から引き直すので、ファイルには名前で書く（手で直しても読める）。
+  const tagNames = new Map(tags.map((t) => [t.id, t.name]));
   const parts = [
     `{"format":${JSON.stringify(EXPORT_FORMAT)},"version":${EXPORT_VERSION},"exportedAt":${JSON.stringify(new Date(now).toISOString())},`,
     `"settings":${JSON.stringify(settings ? sanitizeSettings(settings) : null)},`,
-    `"folders":${JSON.stringify(folders)},"bookmarks":[`,
+    `"folders":${JSON.stringify(folders)},`,
+    `"tags":${JSON.stringify(tags.map((t) => ({ name: t.name, createdAt: t.createdAt })))},"bookmarks":[`,
   ];
   let count = 0;
   for await (const { record, text, thumb, link } of db.iterateBookmarkEntries(bookmarks)) {
+    const { tagIds, ...rest } = record;
     const item = {
-      ...record,
+      ...rest,
+      tags: tagIds.map((id) => tagNames.get(id)).filter(Boolean),
       text,
       thumbnail: thumb?.blob
         ? { kind: thumb.kind, type: thumb.blob.type, width: thumb.width, height: thumb.height, data: await blobToBase64(thumb.blob) }
@@ -86,8 +94,14 @@ export function parseExport(json) {
     throw new ValidationError('JSON として読めません');
   }
   if (data?.format !== EXPORT_FORMAT) throw new ValidationError('pagemark の書き出しファイルではありません');
-  if (data.version !== EXPORT_VERSION) throw new ValidationError(`対応していない版です（version ${data.version}）`);
+  if (!READABLE_VERSIONS.includes(data.version)) throw new ValidationError(`対応していない版です（version ${data.version}）`);
   if (!Array.isArray(data.folders) || !Array.isArray(data.bookmarks)) throw new ValidationError('ファイルの中身が壊れています');
+  if (data.tags !== undefined && !Array.isArray(data.tags)) throw new ValidationError('ファイルの中身が壊れています');
+  const tags = [];
+  for (const t of data.tags ?? []) {
+    const name = cleanTagName(typeof t?.name === 'string' ? t.name : '');
+    if (name) tags.push({ name, createdAt: time(t.createdAt, Date.now()) });
+  }
 
   const folders = data.folders.map((f) => {
     // 空文字や "__" で始まる ID は一覧の「すべて」「フォルダなし」と区別できず、選んでも中身を出せない。
@@ -142,19 +156,20 @@ export function parseExport(json) {
     const link = lc && typeof lc.state === 'string' && Number.isFinite(lc.checkedAt) && Math.abs(lc.checkedAt) <= MAX_TIME
       ? { state: lc.state, status: num(lc.status, null), location: typeof lc.location === 'string' ? lc.location : null, method: str(lc.method), checkedAt: lc.checkedAt }
       : null;
-    entries.push({ record, text: truncateUtf8(str(b.text), MAX_TEXT_BYTES), thumb, link });
+    const tagNames = Array.isArray(b.tags) ? uniqueTagNames(b.tags.filter((n) => typeof n === 'string')) : [];
+    entries.push({ record, tags: tagNames, text: truncateUtf8(str(b.text), MAX_TEXT_BYTES), thumb, link });
   }
-  return { folders, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null };
+  return { folders, tags, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null };
 }
 
 export async function importData(db, parsed, mode) {
   if (mode !== 'add' && mode !== 'replace') throw new ValidationError('読み込み方法が不正です');
-  const { folders } = parsed;
+  const { folders, tags = [] } = parsed;
   let { entries } = parsed;
   if (mode === 'add') {
     // 既存と同じ ID のブックマークを上書きしないよう、追加では新しい ID を振る。
     entries = entries.map((e) => ({ ...e, record: { ...e.record, id: crypto.randomUUID() } }));
   }
-  const result = await db.importRecords({ folders, entries }, mode);
+  const result = await db.importRecords({ folders, tags, entries }, mode);
   return { ...result, invalid: parsed.invalid ?? [] };
 }
