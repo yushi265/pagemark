@@ -73,6 +73,7 @@ export async function registerTab(db, tab, options = {}) {
         siteName: info?.siteName,
         folderId: options.folderId ?? null,
         favorite: options.favorite ?? false,
+        tags: options.tags ?? [],
       },
       {
         text,

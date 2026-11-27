@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>pagemark</title>
+  <link rel="stylesheet" href="../styles/base.css">
+  <link rel="stylesheet" href="../popup/popup.css">
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <main id="app">
+    <section class="current" aria-label="今のページ" aria-live="polite">
+      <header class="page">
+        <img id="favicon" alt="" width="16" height="16">
+        <div class="page-text">
+          <div id="page-title" class="page-title"></div>
+          <div id="page-host" class="page-host"></div>
+        </div>
+      </header>
+      <section id="visit" class="visit"></section>
+      <p id="notice" class="notice" hidden></p>
+      <p id="unsupported" class="muted" hidden>このページは登録できません（http/https のページだけ対象です）。</p>
+
+      <form id="form" hidden>
+        <img id="thumb" class="thumb" alt="" hidden>
+        <label>タイトル<input id="title" type="text" required></label>
+        <label>フォルダ<select id="folder"></select></label>
+        <div class="field"><span class="field-label">タグ</span><div id="tags"></div></div>
+        <div class="row">
+          <button type="button" id="favorite" class="star-toggle" aria-pressed="false" title="お気に入り">★</button>
+          <span id="meta" class="muted"></span>
+        </div>
+        <div class="row actions">
+          <button type="button" id="delete" class="danger" hidden>削除</button>
+          <span class="spacer"></span>
+          <button type="submit" id="submit" class="primary">登録</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="browse" aria-label="ブックマーク">
+      <input id="sp-search" type="search" placeholder="タイトル・URL・本文・タグを検索" aria-label="検索" autocomplete="off">
+      <div class="filters">
+        <select id="sp-folder" aria-label="フォルダで絞り込み"></select>
+        <select id="sp-tag" aria-label="タグで絞り込み"></select>
+        <button type="button" id="sp-fav" class="fav-filter" aria-pressed="false" title="お気に入りだけ">★</button>
+      </div>
+      <p id="sp-count" class="muted" aria-live="polite"></p>
+      <ul id="sp-list" class="sp-list"></ul>
+      <button type="button" id="sp-more" hidden>さらに表示</button>
+    </section>
+
+    <footer>
+      <button type="button" id="open-list">大きなカード一覧を開く</button>
+    </footer>
+  </main>
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

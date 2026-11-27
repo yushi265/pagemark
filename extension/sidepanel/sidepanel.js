@@ -1,0 +1,312 @@
+import { PagemarkDb } from '../lib/db.js';
+import { createPageEditor } from '../popup/page-editor.js';
+import { ALL, ROOT, filterBookmarks } from '../lib/bookmark-filter.js';
+import { flattenTree } from '../lib/folder-tree.js';
+import { compareTags } from '../lib/tags.js';
+import { hostnameOf, normalizeUrl } from '../lib/url.js';
+import { notifyDataChanged } from '../lib/messaging.js';
+
+const $ = (id) => document.getElementById(id);
+const LIST_URL = chrome.runtime.getURL('pages/list.html');
+// 数千件を一度に並べると開くたびに待たされるので、先頭から区切って出す。
+const PAGE_SIZE = 200;
+
+const state = {
+  db: null,
+  windowId: null,
+  bookmarks: new Map(),
+  folders: [],
+  tags: [],
+  tagNames: new Map(),
+  folder: ALL,
+  tagId: '',
+  favOnly: false,
+  query: '',
+  searchIds: null,
+  limit: PAGE_SIZE,
+  currentKey: null,
+};
+
+let editor;
+
+function faviconUrl(pageUrl) {
+  const url = new URL(chrome.runtime.getURL('/_favicon/'));
+  url.searchParams.set('pageUrl', pageUrl);
+  url.searchParams.set('size', '16');
+  return url.href;
+}
+
+// E2E テストではサイドパネルを通常のタブとして開くため、追う対象のウィンドウを URL で渡せるようにしている。
+async function resolveWindowId() {
+  const fromQuery = new URLSearchParams(location.search).get('windowId');
+  if (fromQuery) return Number(fromQuery);
+  return (await chrome.windows.getCurrent()).id;
+}
+
+async function activeTab() {
+  const [tab] = await chrome.tabs.query({ active: true, windowId: state.windowId });
+  return tab ?? null;
+}
+
+async function showActiveTab() {
+  const tab = await activeTab();
+  state.currentKey = normalizeUrl(tab?.url);
+  markCurrent();
+  await editor.show(tab?.id ?? null).catch((e) => editor.showNotice(e.message, true));
+}
+
+
+function renderFilters() {
+  const folder = $('sp-folder');
+  folder.replaceChildren(new Option('すべてのフォルダ', ALL), new Option('フォルダなし', ROOT));
+  for (const { folder: f, depth } of flattenTree(state.folders)) folder.append(new Option(`${'　'.repeat(depth)}${f.name}`, f.id));
+  if (![ALL, ROOT].includes(state.folder) && !state.folders.some((f) => f.id === state.folder)) state.folder = ALL;
+  folder.value = state.folder;
+  // 検索中はフォルダを問わない（一覧ページと同じ）ので、効いていない絞り込みに見えないよう止めておく。
+  folder.disabled = Boolean(state.searchIds);
+
+  const tag = $('sp-tag');
+  tag.replaceChildren(new Option('すべてのタグ', ''));
+  for (const t of state.tags) tag.append(new Option(`#${t.name}`, t.id));
+  if (state.tagId && !state.tagNames.has(state.tagId)) state.tagId = '';
+  tag.value = state.tagId;
+  $('sp-fav').setAttribute('aria-pressed', String(state.favOnly));
+}
+
+function itemFor(bm) {
+  const li = document.createElement('li');
+  li.className = 'sp-item';
+  li.dataset.id = bm.id;
+  li.dataset.url = bm.url;
+  li.dataset.key = bm.key;
+  const icon = document.createElement('img');
+  icon.src = faviconUrl(bm.url);
+  icon.width = 16;
+  icon.height = 16;
+  icon.alt = '';
+  icon.loading = 'lazy';
+  const link = document.createElement('a');
+  link.className = 'sp-link';
+  link.href = bm.url;
+  link.title = bm.url;
+  const title = document.createElement('span');
+  title.className = 'sp-title';
+  title.textContent = bm.title;
+  const sub = document.createElement('span');
+  sub.className = 'sp-sub';
+  sub.textContent = bm.siteName || hostnameOf(bm.url);
+  for (const id of bm.tagIds) {
+    const name = state.tagNames.get(id);
+    if (!name) continue;
+    const pill = document.createElement('span');
+    pill.className = 'tag-pill';
+    pill.textContent = `#${name}`;
+    sub.append(pill);
+  }
+  link.append(title, sub);
+  const star = document.createElement('button');
+  star.type = 'button';
+  star.className = 'star-toggle';
+  star.textContent = '★';
+  star.title = 'お気に入り';
+  star.setAttribute('aria-label', `${bm.title}: お気に入り`);
+  star.setAttribute('aria-pressed', String(bm.favorite));
+  li.append(icon, link, star);
+  return li;
+}
+
+function markCurrent() {
+  for (const li of $('sp-list').children) {
+    if (li.dataset.key === state.currentKey) li.setAttribute('aria-current', 'page');
+    else li.removeAttribute('aria-current');
+  }
+}
+
+function renderList() {
+  const view = filterBookmarks(state.bookmarks, {
+    searchIds: state.searchIds,
+    folder: state.folder,
+    favOnly: state.favOnly,
+    tagIds: state.tagId ? [state.tagId] : [],
+  });
+  $('sp-list').replaceChildren(...view.slice(0, state.limit).map(itemFor));
+  markCurrent();
+  $('sp-more').hidden = view.length <= state.limit;
+  $('sp-count').textContent =
+    view.length === 0
+      ? state.searchIds
+        ? '検索に一致するブックマークはありません'
+        : '該当するブックマークはありません'
+      : `${view.length.toLocaleString()} 件${state.searchIds ? '（全フォルダから検索）' : ''}`;
+}
+
+async function reloadList() {
+  const [folders, tags, bookmarks] = await Promise.all([state.db.listFolders(), state.db.listTags(), state.db.listBookmarks()]);
+  state.folders = folders;
+  state.tags = tags.sort(compareTags);
+  state.tagNames = new Map(tags.map((t) => [t.id, t.name]));
+  state.bookmarks = new Map(bookmarks.map((b) => [b.id, b]));
+  if (state.query) await runSearch(state.query);
+  renderFilters();
+  renderList();
+}
+
+
+const worker = new Worker(new URL('../pages/search-worker.js', import.meta.url), { type: 'module' });
+let searchSeq = 0;
+const searchWaiters = new Map();
+worker.onmessage = (event) => {
+  searchWaiters.get(event.data.requestId)?.(event.data);
+  searchWaiters.delete(event.data.requestId);
+};
+
+function runSearch(query) {
+  const requestId = ++searchSeq;
+  return new Promise((resolve) => {
+    searchWaiters.set(requestId, (data) => {
+      // 入力が続いている間の古い結果で一覧を書き換えない。
+      if (requestId !== searchSeq || data.cancelled) return resolve(false);
+      if (data.error) {
+        $('sp-count').textContent = `検索できませんでした: ${data.error}`;
+        return resolve(false);
+      }
+      state.searchIds = data.ids;
+      return resolve(true);
+    });
+    worker.postMessage({ requestId, query });
+  });
+}
+
+let searchTimer = 0;
+$('sp-search').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(async () => {
+    const query = $('sp-search').value.trim();
+    state.query = query;
+    state.limit = PAGE_SIZE;
+    if (!query) {
+      searchSeq++;
+      state.searchIds = null;
+    } else if (!(await runSearch(query))) {
+      return;
+    }
+    renderFilters();
+    renderList();
+  }, 150);
+});
+
+$('sp-folder').addEventListener('change', () => {
+  state.folder = $('sp-folder').value;
+  state.limit = PAGE_SIZE;
+  renderList();
+});
+$('sp-tag').addEventListener('change', () => {
+  state.tagId = $('sp-tag').value;
+  state.limit = PAGE_SIZE;
+  renderList();
+});
+$('sp-fav').addEventListener('click', () => {
+  state.favOnly = !state.favOnly;
+  state.limit = PAGE_SIZE;
+  renderFilters();
+  renderList();
+});
+$('sp-more').addEventListener('click', () => {
+  state.limit += PAGE_SIZE;
+  renderList();
+});
+
+// サイドパネルの中でリンクをそのまま開くとパネル自体が別のページに変わってしまうため、タブ側で開く。
+$('sp-list').addEventListener('click', async (event) => {
+  const li = event.target.closest('.sp-item');
+  if (!li) return;
+  if (event.target.closest('.star-toggle')) {
+    const bm = state.bookmarks.get(li.dataset.id);
+    if (!bm) return;
+    try {
+      // 再読込の前に押された古い行で、置き換わった別ページを変えないよう、行に出ていた URL で照合する。
+      const updated = await state.db.updateBookmark(bm.id, { favorite: !bm.favorite }, { expectedUrl: li.dataset.url });
+      state.bookmarks.set(bm.id, updated);
+      renderList();
+      await notifyDataChanged();
+      if (!editor.isDirty()) await showActiveTab();
+    } catch (e) {
+      $('sp-count').textContent = `お気に入りを変えられませんでした: ${e.message}`;
+      await reloadList();
+    }
+    return;
+  }
+  if (!event.target.closest('.sp-link')) return;
+  event.preventDefault();
+  const url = li.dataset.url;
+  if (event.metaKey || event.ctrlKey || event.shiftKey) {
+    await chrome.tabs.create({ url, windowId: state.windowId, active: !(event.metaKey || event.ctrlKey) });
+    return;
+  }
+  const tab = await activeTab();
+  if (tab) await chrome.tabs.update(tab.id, { url });
+  else await chrome.tabs.create({ url, windowId: state.windowId });
+});
+// 中ボタンのクリックは click ではなく auxclick で届く。
+$('sp-list').addEventListener('auxclick', async (event) => {
+  const li = event.target.closest('.sp-item');
+  if (event.button !== 1 || !li || !event.target.closest('.sp-link')) return;
+  event.preventDefault();
+  await chrome.tabs.create({ url: li.dataset.url, windowId: state.windowId, active: false });
+});
+
+$('open-list').addEventListener('click', async () => {
+  const [existing] = await chrome.tabs.query({ url: LIST_URL, windowId: state.windowId });
+  if (existing) await chrome.tabs.update(existing.id, { active: true });
+  else await chrome.tabs.create({ url: LIST_URL, windowId: state.windowId });
+});
+
+
+// 一覧や popup・ショートカットでの変更を受けて描き直す。入力途中のフォームは、利用者の書きかけを消さないよう描き直さない。
+let reloadTimer = 0;
+chrome.runtime.onMessage.addListener((message) => {
+  if (message?.type !== 'dataChanged' || !editor) return;
+  clearTimeout(reloadTimer);
+  reloadTimer = setTimeout(async () => {
+    await reloadList();
+    if (!editor.isDirty()) await showActiveTab();
+  }, 100);
+});
+
+chrome.tabs.onActivated.addListener(({ windowId }) => {
+  if (editor && windowId === state.windowId) showActiveTab();
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (!editor || tabId !== editor.tabId) return;
+  if (changeInfo.title && !changeInfo.url && !changeInfo.status) {
+    if (!editor.isDirty()) $('page-title').textContent = changeInfo.title;
+    return;
+  }
+  if (!changeInfo.url && changeInfo.status !== 'complete') return;
+  // 同じページの読み込み完了（クエリやハッシュだけの変化を含む）で書きかけのフォームを捨てない。
+  if (editor.isDirty() && normalizeUrl(tab.url) === editor.pageKey) return;
+  showActiveTab();
+});
+
+// 別のウィンドウのタブが閉じられたり移されたりして、追っているタブがこのウィンドウから外れたとき。
+chrome.tabs.onDetached.addListener((_tabId, info) => {
+  if (editor && info.oldWindowId === state.windowId) showActiveTab();
+});
+chrome.tabs.onAttached.addListener((_tabId, info) => {
+  if (editor && info.newWindowId === state.windowId) showActiveTab();
+});
+
+async function boot() {
+  state.db = await PagemarkDb.open();
+  state.windowId = await resolveWindowId();
+  editor = createPageEditor({ db: state.db, onChange: () => reloadList() });
+  await Promise.all([reloadList(), showActiveTab()]);
+  document.body.dataset.ready = 'true';
+}
+
+boot().catch((e) => {
+  $('notice').hidden = false;
+  $('notice').classList.add('error');
+  $('notice').textContent = `読み込めませんでした: ${e.message}`;
+});

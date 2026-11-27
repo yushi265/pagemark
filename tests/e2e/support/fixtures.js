@@ -110,7 +110,7 @@ export async function seedBookmarks(extPage, { folders = [], bookmarks = [] }) {
         thumb = { blob: await c.convertToBlob({ type: 'image/webp' }), kind: 'og-image', width: 480, height: 270 };
       }
       const rec = await db.addBookmark(
-        { url: b.url, title: b.title, folderId: b.folder ? folderIds[b.folder] : null, favorite: b.favorite, createdAt: b.createdAt },
+        { url: b.url, title: b.title, folderId: b.folder ? folderIds[b.folder] : null, favorite: b.favorite, createdAt: b.createdAt, tags: b.tags },
         { text: b.text ?? '', thumb },
       );
       ids[b.title] = rec.id;

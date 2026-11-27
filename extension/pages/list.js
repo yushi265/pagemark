@@ -7,9 +7,10 @@ import { LinkCheckQueue } from '../lib/link-queue.js';
 import { VirtualGrid } from '../lib/virtual-grid.js';
 import { notifyDataChanged } from '../lib/messaging.js';
 import { setupTransfer } from './transfer-ui.js';
+import { ALL, ROOT, filterBookmarks, tagCounts } from '../lib/bookmark-filter.js';
+import { TagInput } from '../lib/tag-input.js';
+import { compareTags, sameTagNames } from '../lib/tags.js';
 
-const ALL = '__all';
-const ROOT = '__root';
 const DRAG_FOLDER = 'application/x-pagemark-folder';
 const DRAG_BOOKMARK = 'application/x-pagemark-bookmark';
 const THUMB_CACHE_LIMIT = 400;
@@ -20,6 +21,9 @@ const $ = (id) => document.getElementById(id);
 const state = {
   db: null,
   folders: [],
+  tags: [],
+  tagNames: new Map(),
+  tagFilter: [],
   bookmarks: new Map(),
   links: new Map(),
   pending: new Set(),
@@ -133,6 +137,8 @@ function createCard(item) {
   title.target = '_blank';
   title.rel = 'noopener noreferrer';
   title.draggable = false;
+  const tags = document.createElement('div');
+  tags.className = 'tags';
   const site = document.createElement('div');
   site.className = 'site';
   const siteIcon = document.createElement('img');
@@ -147,7 +153,7 @@ function createCard(item) {
   const link = document.createElement('span');
   link.className = 'link-status';
   meta.append(time, link);
-  body.append(title, site, meta);
+  body.append(title, site, tags, meta);
 
   const tools = document.createElement('div');
   tools.className = 'tools';
@@ -186,6 +192,10 @@ function updateCard(card, item) {
     siteIcon.dataset.url = bm.url;
   }
   siteName.textContent = bm.siteName || hostnameOf(bm.url);
+  const tagLine = body.querySelector('.tags');
+  const names = bm.tagIds.map((id) => state.tagNames.get(id)).filter(Boolean);
+  tagLine.textContent = names.map((n) => `#${n}`).join(' ');
+  tagLine.title = names.join('、');
   const time = body.querySelector('time');
   time.dateTime = new Date(bm.createdAt).toISOString();
   time.textContent = `登録 ${formatDateTime(bm.createdAt).slice(0, 10)}`;
@@ -275,17 +285,12 @@ function enqueueRemainingChecks() {
 
 
 function computeView() {
-  let list;
-  if (state.searchIds) {
-    list = state.searchIds.map((id) => state.bookmarks.get(id)).filter(Boolean);
-  } else {
-    list = [...state.bookmarks.values()];
-    if (state.selected === ROOT) list = list.filter((b) => b.folderId === null);
-    else if (state.selected !== ALL) list = list.filter((b) => b.folderId === state.selected);
-    list.sort((a, b) => b.createdAt - a.createdAt);
-  }
-  if (state.favOnly) list = list.filter((b) => b.favorite);
-  return list.map((b) => ({ id: b.id }));
+  return filterBookmarks(state.bookmarks, {
+    searchIds: state.searchIds,
+    folder: state.selected,
+    favOnly: state.favOnly,
+    tagIds: state.tagFilter,
+  }).map((b) => ({ id: b.id }));
 }
 
 function renderView({ resetScroll = false } = {}) {
@@ -296,12 +301,16 @@ function renderView({ resetScroll = false } = {}) {
   if (state.view.length === 0) {
     empty.textContent = state.searchIds
       ? '検索に一致するブックマークはありません'
-      : state.favOnly
-        ? 'お気に入りはまだありません'
-        : 'ブックマークはまだありません';
+      : state.tagFilter.length > 0
+        ? '選んだタグがすべて付いたブックマークはありません'
+        : state.favOnly
+          ? 'お気に入りはまだありません'
+          : 'ブックマークはまだありません';
   }
-  const where = state.searchIds ? '全フォルダから検索' : '';
-  setStatus(`${state.view.length.toLocaleString()} 件${where ? `（${where}）` : ''}`);
+  const where = [];
+  if (state.searchIds) where.push('全フォルダから検索');
+  if (state.tagFilter.length > 0) where.push(`タグ: ${state.tagFilter.map((id) => state.tagNames.get(id)).join('・')}`);
+  setStatus(`${state.view.length.toLocaleString()} 件${where.length ? `（${where.join('、')}）` : ''}`);
   enqueueRemainingChecks();
 }
 
@@ -414,12 +423,18 @@ function expandTo(folderId) {
 }
 
 async function reloadData() {
-  const [folders, bookmarks, links] = await Promise.all([
+  const [folders, tags, bookmarks, links] = await Promise.all([
     state.db.listFolders(),
+    state.db.listTags(),
     state.db.listBookmarks(),
     state.db.listLinkChecks(),
   ]);
   state.folders = folders;
+  state.tags = tags.sort(compareTags);
+  state.tagNames = new Map(tags.map((t) => [t.id, t.name]));
+  // 別の画面で消された・統合されたタグで絞り込んだままだと、何も出ない理由が分からなくなる。
+  state.tagFilter = state.tagFilter.filter((id) => state.tagNames.has(id));
+  editTags.setAvailable(state.tags);
   const previous = state.bookmarks;
   state.bookmarks = new Map(bookmarks.map((b) => [b.id, b]));
   for (const [id, old] of previous) {
@@ -435,6 +450,8 @@ async function reloadData() {
   }
   if (state.query) await runSearch(state.query);
   renderTree();
+  renderTagFilter();
+  if ($('tags-dialog').open) renderTagManager();
   renderView();
   grid.refreshAll();
 }
@@ -483,6 +500,7 @@ function fillFolderSelect(select, selectedId) {
 }
 
 const editState = { id: null, favorite: false };
+const editTags = new TagInput($('edit-tags'));
 
 function renderEditLink(id) {
   const label = linkStatusLabel(state.pending.has(id) ? { state: 'pending' } : state.links.get(id));
@@ -498,7 +516,9 @@ function openEdit(id) {
   editState.id = id;
   editState.url = bm.url;
   editState.favorite = bm.favorite;
-  editState.initial = { title: bm.title, folderId: bm.folderId ?? null, favorite: bm.favorite };
+  const tagNames = bm.tagIds.map((t) => state.tagNames.get(t)).filter(Boolean);
+  editState.initial = { title: bm.title, folderId: bm.folderId ?? null, favorite: bm.favorite, tags: tagNames };
+  editTags.names = tagNames;
   $('edit-url').href = bm.url;
   $('edit-url').textContent = bm.url;
   $('edit-title').value = bm.title;
@@ -546,6 +566,7 @@ $('edit-dialog').addEventListener('close', async () => {
     if ($('edit-title').value !== editState.initial.title) patch.title = $('edit-title').value;
     if (($('edit-folder').value || null) !== editState.initial.folderId) patch.folderId = $('edit-folder').value || null;
     if (editState.favorite !== editState.initial.favorite) patch.favorite = editState.favorite;
+    if (!sameTagNames(editTags.names, editState.initial.tags)) patch.tags = editTags.names;
     if (Object.keys(patch).length === 0) return;
     await state.db.updateBookmark(editState.id, patch, { expectedUrl: editState.url });
     await afterMutation();
@@ -755,6 +776,200 @@ $('grid').addEventListener('dragstart', (event) => {
   const bm = state.bookmarks.get(card.dataset.id);
   if (bm) event.dataTransfer.setData('text/uri-list', bm.url);
   event.dataTransfer.effectAllowed = 'move';
+});
+
+
+function renderTagFilter() {
+  const counts = tagCounts(state.bookmarks);
+  const box = $('tag-filter');
+  box.replaceChildren(
+    ...state.tags.map((tag) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'tag-toggle';
+      b.dataset.id = tag.id;
+      b.setAttribute('aria-pressed', String(state.tagFilter.includes(tag.id)));
+      const name = document.createElement('span');
+      name.textContent = tag.name;
+      const c = document.createElement('span');
+      c.className = 'count';
+      c.textContent = String(counts.get(tag.id) ?? 0);
+      b.append(name, c);
+      return b;
+    }),
+  );
+  if (state.tags.length === 0) {
+    const p = document.createElement('p');
+    p.className = 'muted';
+    p.textContent = 'タグはまだありません';
+    box.append(p);
+  }
+  $('tag-filter-clear').hidden = state.tagFilter.length === 0;
+}
+
+$('tag-filter').addEventListener('click', (event) => {
+  const id = event.target.closest('.tag-toggle')?.dataset.id;
+  if (!id) return;
+  state.tagFilter = state.tagFilter.includes(id) ? state.tagFilter.filter((t) => t !== id) : [...state.tagFilter, id];
+  renderTagFilter();
+  renderView({ resetScroll: true });
+});
+
+$('tag-filter-clear').addEventListener('click', () => {
+  state.tagFilter = [];
+  renderTagFilter();
+  renderView({ resetScroll: true });
+});
+
+
+// 名前変更と統合は行の中で入力させる。別のダイアログを重ねると、どのタグを操作しているのかが見えなくなる。
+const tagManager = { editing: null, merging: null };
+
+function setTagMessage(text, isError = false) {
+  $('tags-message').textContent = text;
+  $('tags-message').classList.toggle('error', isError);
+}
+
+function renderTagManager() {
+  const counts = tagCounts(state.bookmarks);
+  const list = $('tag-manage-list');
+  list.replaceChildren();
+  if (state.tags.length === 0) {
+    const li = document.createElement('li');
+    li.className = 'muted';
+    li.textContent = 'タグはまだありません';
+    list.append(li);
+    return;
+  }
+  for (const tag of state.tags) {
+    const li = document.createElement('li');
+    li.className = 'tag-manage-row';
+    li.dataset.id = tag.id;
+    const button = (action, text, cls = '') => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.action = action;
+      b.textContent = text;
+      if (cls) b.className = cls;
+      return b;
+    };
+    if (tagManager.editing === tag.id) {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = tag.name;
+      input.className = 'tag-rename-input';
+      input.setAttribute('aria-label', `${tag.name} の新しい名前`);
+      li.append(input, button('rename-save', '保存', 'primary'), button('cancel', 'キャンセル'));
+      list.append(li);
+      input.focus();
+      input.select();
+      continue;
+    }
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = tag.name;
+    const count = document.createElement('span');
+    count.className = 'count';
+    count.textContent = `${counts.get(tag.id) ?? 0} 件`;
+    li.append(name, count);
+    if (tagManager.merging === tag.id) {
+      const select = document.createElement('select');
+      select.className = 'tag-merge-target';
+      select.setAttribute('aria-label', `${tag.name} の統合先`);
+      for (const other of state.tags) if (other.id !== tag.id) select.append(new Option(other.name, other.id));
+      li.append(select, button('merge-run', '統合する', 'primary'), button('cancel', 'キャンセル'));
+    } else {
+      li.append(button('rename', '名前を変える'));
+      if (state.tags.length > 1) li.append(button('merge', '統合…'));
+      li.append(button('delete', '削除', 'danger'));
+    }
+    list.append(li);
+  }
+}
+
+async function runTagAction(action, tag, row) {
+  const counts = tagCounts(state.bookmarks);
+  if (action === 'rename') tagManager.editing = tag.id;
+  else if (action === 'merge') tagManager.merging = tag.id;
+  else if (action === 'cancel') {
+    tagManager.editing = null;
+    tagManager.merging = null;
+  } else if (action === 'rename-save') {
+    const name = row.querySelector('.tag-rename-input').value;
+    const renamed = await state.db.renameTag(tag.id, name);
+    tagManager.editing = null;
+    setTagMessage(`「${tag.name}」を「${renamed.name}」に変えました`);
+    await afterMutation();
+  } else if (action === 'merge-run') {
+    const target = state.tags.find((t) => t.id === row.querySelector('.tag-merge-target').value);
+    if (!target) return;
+    const n = counts.get(tag.id) ?? 0;
+    if (!(await confirmDialog('タグを統合', `「${tag.name}」（${n} 件）を「${target.name}」にまとめます。「${tag.name}」は消え、付いていたブックマークには「${target.name}」が付きます。`, '統合する'))) return;
+    await state.db.mergeTags(tag.id, target.id);
+    tagManager.merging = null;
+    if (state.tagFilter.includes(tag.id)) state.tagFilter = [...new Set(state.tagFilter.map((id) => (id === tag.id ? target.id : id)))];
+    setTagMessage(`「${tag.name}」を「${target.name}」に統合しました`);
+    await afterMutation();
+  } else if (action === 'delete') {
+    const n = counts.get(tag.id) ?? 0;
+    const detail = n > 0 ? `付いている ${n} 件のブックマークから外れます（ブックマーク自体は消えません）。` : 'どのブックマークにも付いていません。';
+    if (!(await confirmDialog('タグを削除', `タグ「${tag.name}」を削除します。${detail}`))) return;
+    await state.db.deleteTag(tag.id);
+    setTagMessage(`「${tag.name}」を削除しました`);
+    await afterMutation();
+  }
+  renderTagManager();
+}
+
+$('tag-manage-list').addEventListener('click', async (event) => {
+  const action = event.target.closest('button[data-action]')?.dataset.action;
+  const row = event.target.closest('.tag-manage-row');
+  const tag = state.tags.find((t) => t.id === row?.dataset.id);
+  if (!action || !tag) return;
+  try {
+    await runTagAction(action, tag, row);
+  } catch (e) {
+    setTagMessage(e.message, true);
+    await reloadData();
+  }
+});
+
+$('tag-manage-list').addEventListener('keydown', (event) => {
+  if (!event.target.classList.contains('tag-rename-input') || event.isComposing) return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    event.target.closest('.tag-manage-row').querySelector('[data-action="rename-save"]').click();
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    tagManager.editing = null;
+    renderTagManager();
+  }
+});
+
+async function createTagFromInput() {
+  try {
+    const tag = await state.db.createTag($('new-tag-name').value);
+    $('new-tag-name').value = '';
+    setTagMessage(`「${tag.name}」を作りました`);
+    await afterMutation();
+  } catch (e) {
+    setTagMessage(e.message, true);
+  }
+}
+
+$('new-tag').addEventListener('click', createTagFromInput);
+$('new-tag-name').addEventListener('keydown', (event) => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  createTagFromInput();
+});
+
+$('manage-tags').addEventListener('click', () => {
+  tagManager.editing = null;
+  tagManager.merging = null;
+  setTagMessage('');
+  renderTagManager();
+  $('tags-dialog').showModal();
 });
 
 

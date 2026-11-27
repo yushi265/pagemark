@@ -18,7 +18,9 @@ import {
 
 const MENU_REGISTER = 'pagemark-register';
 const MENU_OPEN_LIST = 'pagemark-open-list';
+const MENU_OPEN_SIDE_PANEL = 'pagemark-open-side-panel';
 const LIST_PAGE = 'pages/list.html';
+const POPUP_PAGE = 'popup/popup.html';
 
 const ICONS = {
   default: { 16: 'icons/default-16.png', 32: 'icons/default-32.png', 48: 'icons/default-48.png', 128: 'icons/default-128.png' },
@@ -162,8 +164,48 @@ async function targetStillShowing(tab) {
   }
 }
 
-async function openEditor(tab, result) {
+// sidePanel.open() は利用者の操作の最中にしか呼べず、設定を読む await を挟むと操作の外になる。
+// そのため設定は先に読んでおき、ショートカットや右クリックの処理では同期的に参照する。
+let toolbarOpens = null;
+// Brave は通常のウィンドウ以外（ポップアップ型のウィンドウ）でサイドパネルを開かせるとブラウザごと落ちる（brave-browser#59256）。
+const plainWindows = new Set();
+let windowsKnown = false;
+
+async function applyToolbarMode() {
+  const settings = await loadSettings();
+  const useSidePanel = Boolean(chrome.sidePanel) && settings.toolbarOpens === 'sidepanel';
+  toolbarOpens = useSidePanel ? 'sidepanel' : 'popup';
+  // popup が設定されているとアイコンのクリックは popup を開き、サイドパネルの開閉は起きない。
+  await chrome.action.setPopup({ popup: useSidePanel ? '' : POPUP_PAGE });
+  await chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: useSidePanel });
+}
+
+async function trackWindows() {
+  for (const w of await chrome.windows.getAll()) if (w.type === 'normal') plainWindows.add(w.id);
+  windowsKnown = true;
+}
+
+chrome.windows.onCreated.addListener((w) => {
+  if (w.type === 'normal') plainWindows.add(w.id);
+});
+chrome.windows.onRemoved.addListener((id) => plainWindows.delete(id));
+
+// 呼び出し元のイベント処理の中で、await より前に呼ぶこと（利用者の操作として扱われなくなる）。
+function openSidePanelNow(tab) {
+  if (toolbarOpens !== 'sidepanel' || !windowsKnown || !plainWindows.has(tab?.windowId)) return null;
+  return chrome.sidePanel.open({ windowId: tab.windowId }).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function openEditor(tab, result, sidePanel = null) {
   await chrome.storage.session.set({ [noticeKey(tab.id)]: { status: result.status, bookmarkId: result.bookmark.id, at: Date.now() } });
+  if (sidePanel && (await sidePanel)) {
+    // 登録より先に開いたパネルは「未登録」を描いているので、知らせを置いた後で描き直させる。
+    broadcastDataChanged();
+    return 'sidepanel';
+  }
   const showing = await targetStillShowing(tab);
   try {
     if (!showing) throw new Error('target tab is no longer showing');
@@ -185,7 +227,7 @@ async function openEditor(tab, result) {
   }
 }
 
-export async function quickRegister(tab) {
+export async function quickRegister(tab, { sidePanel = null } = {}) {
   const target = tab?.id !== undefined && tab.url ? tab : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
   if (!target) return { status: 'error', message: 'タブが見つかりません' };
   if (!normalizeUrl(target.url)) {
@@ -200,7 +242,7 @@ export async function quickRegister(tab) {
       await flashBadge(target.id, '✓', '#15803d');
       broadcastDataChanged();
     }
-    const opened = await openEditor(target, result);
+    const opened = await openEditor(target, result, sidePanel);
     return { status: result.status, bookmarkId: result.bookmark.id, opened, thumbAttempts: result.thumbAttempts };
   } catch (e) {
     await flashBadge(target.id, '×', '#b91c1c');
@@ -209,13 +251,15 @@ export async function quickRegister(tab) {
 }
 
 function onCommand(command, tab) {
-  if (command === 'register-page') return quickRegister(tab);
+  if (command === 'register-page') return quickRegister(tab, { sidePanel: openSidePanelNow(tab) });
   return undefined;
 }
 
 function onMenuClicked(info, tab) {
-  if (info.menuItemId === MENU_REGISTER) return quickRegister(tab);
+  if (info.menuItemId === MENU_REGISTER) return quickRegister(tab, { sidePanel: openSidePanelNow(tab) });
   if (info.menuItemId === MENU_OPEN_LIST) return chrome.tabs.create({ url: chrome.runtime.getURL(LIST_PAGE) });
+  // ポップアップの設定でも、右クリックからはサイドパネルを開けるようにしておく。
+  if (info.menuItemId === MENU_OPEN_SIDE_PANEL && tab?.windowId !== undefined) return chrome.sidePanel.open({ windowId: tab.windowId });
   return undefined;
 }
 
@@ -294,6 +338,7 @@ async function handleMessage(message) {
         title: message.title,
         folderId: message.folderId ?? null,
         favorite: message.favorite ?? false,
+        tags: Array.isArray(message.tags) ? message.tags : [],
       });
       await refreshAllTabs({ reuseVisits: true });
       return { status: result.status, bookmark: result.bookmark, thumbAttempts: result.thumbAttempts };
@@ -370,6 +415,7 @@ chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: MENU_REGISTER, title: 'このページを pagemark に登録', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
   chrome.contextMenus.create({ id: MENU_OPEN_LIST, title: 'pagemark の一覧を開く', contexts: ['action'] });
+  if (chrome.sidePanel) chrome.contextMenus.create({ id: MENU_OPEN_SIDE_PANEL, title: 'サイドパネルで開く', contexts: ['action'] });
   await settlePendingBackup();
   await scheduleBackup();
   await refreshAllTabs();
@@ -390,8 +436,15 @@ chrome.downloads.onChanged.addListener((delta) => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[SETTINGS_KEY]) scheduleBackup();
+  if (area === 'local' && changes[SETTINGS_KEY]) {
+    scheduleBackup();
+    applyToolbarMode();
+  }
 });
 
+// アイコンの動作は Service Worker が起きるたびに設定から合わせ直す（ブラウザの再起動で popup の指定が manifest の値に戻るため）。
+applyToolbarMode();
+trackWindows();
+
 // ブラウザ UI のショートカットや右クリックメニューは自動操作できないため、E2E テストからは同じハンドラを直接呼ぶ。
-globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab, backupNow, scheduleBackup };
+globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab, backupNow, scheduleBackup, applyToolbarMode };

@@ -86,6 +86,9 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     const settings = await loadSettings();
     $('setting-interval').value = String(settings.backupIntervalHours);
     $('setting-keep').value = String(settings.backupKeep);
+    $('setting-toolbar').value = settings.toolbarOpens;
+    $('setting-toolbar').disabled = !chrome.sidePanel;
+    $('setting-toolbar-note').hidden = Boolean(chrome.sidePanel);
     $('settings-dialog').returnValue = '';
     $('settings-dialog').showModal();
   });
@@ -95,8 +98,10 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     const saved = await saveSettings({
       backupIntervalHours: Number($('setting-interval').value),
       backupKeep: Number($('setting-keep').value),
+      toolbarOpens: $('setting-toolbar').value,
     });
-    setStatus(`設定を保存しました（${saved.backupIntervalHours} 時間ごと、${saved.backupKeep} 世代）`);
+    const opens = saved.toolbarOpens === 'sidepanel' ? 'アイコンでサイドパネル' : 'アイコンでポップアップ';
+    setStatus(`設定を保存しました（${saved.backupIntervalHours} 時間ごと、${saved.backupKeep} 世代、${opens}）`);
   });
 
   $('import').addEventListener('click', () => $('import-file').click());

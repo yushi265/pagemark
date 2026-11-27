@@ -2,9 +2,12 @@ export const SETTINGS_KEY = 'settings';
 
 export const BACKUP_INTERVAL_CHOICES = [6, 12, 24, 72, 168];
 
+export const TOOLBAR_CHOICES = ['sidepanel', 'popup'];
+
 export const DEFAULT_SETTINGS = Object.freeze({
   backupIntervalHours: 24,
   backupKeep: 7,
+  toolbarOpens: 'sidepanel',
 });
 
 export function sanitizeSettings(input) {
@@ -13,6 +16,7 @@ export function sanitizeSettings(input) {
   if (BACKUP_INTERVAL_CHOICES.includes(hours)) s.backupIntervalHours = hours;
   const keep = Number(input?.backupKeep);
   if (Number.isInteger(keep) && keep >= 1 && keep <= 100) s.backupKeep = keep;
+  if (TOOLBAR_CHOICES.includes(input?.toolbarOpens)) s.toolbarOpens = input.toolbarOpens;
   return s;
 }
 

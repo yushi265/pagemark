@@ -1,4 +1,4 @@
-export function gridLayout({ width, minCardWidth = 240, gap = 16, bodyHeight = 96, thumbRatio = 9 / 16 }) {
+export function gridLayout({ width, minCardWidth = 240, gap = 16, bodyHeight = 114, thumbRatio = 9 / 16 }) {
   const usable = Math.max(minCardWidth, width);
   const columns = Math.max(1, Math.floor((usable + gap) / (minCardWidth + gap)));
   const cardWidth = Math.floor((usable - gap * (columns - 1)) / columns);

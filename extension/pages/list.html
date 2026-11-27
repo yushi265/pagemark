@@ -28,6 +28,15 @@
         <button type="button" id="new-folder">＋ フォルダ</button>
       </div>
       <ul id="tree" class="tree" role="tree" aria-label="フォルダ"></ul>
+      <section class="tag-section" aria-label="タグ">
+        <div class="tag-section-head">
+          <span>タグ</span>
+          <button type="button" id="tag-filter-clear" class="link-button" hidden>解除</button>
+          <span class="spacer"></span>
+          <button type="button" id="manage-tags">管理</button>
+        </div>
+        <div id="tag-filter" class="tag-filter"></div>
+      </section>
     </aside>
     <main id="grid" class="grid" aria-label="ブックマーク">
       <p id="empty" class="empty" hidden></p>
@@ -40,6 +49,7 @@
       <a id="edit-url" class="edit-url" target="_blank" rel="noopener noreferrer"></a>
       <label>タイトル<input id="edit-title" type="text" required></label>
       <label>フォルダ<select id="edit-folder"></select></label>
+      <div class="field"><span class="field-label">タグ</span><div id="edit-tags"></div></div>
       <div class="row">
         <button type="button" id="edit-favorite" class="star-toggle" aria-pressed="false" title="お気に入り">★</button>
         <span id="edit-meta" class="muted"></span>
@@ -95,10 +105,33 @@
       </label>
       <label>残す世代数<input id="setting-keep" type="number" min="1" max="100" step="1" required></label>
       <p class="muted">ダウンロードフォルダの pagemark-backup に保存します。古いものは、この拡張が保存したファイルだけを消します。</p>
+      <label>ツールバーのアイコンで開くもの
+        <select id="setting-toolbar">
+          <option value="sidepanel">サイドパネル</option>
+          <option value="popup">ポップアップ</option>
+        </select>
+      </label>
+      <p class="muted" id="setting-toolbar-note">サイドパネルを使えないブラウザでは、選んでもポップアップで開きます。</p>
       <div class="row actions">
         <span class="spacer"></span>
         <button type="button" id="settings-cancel">キャンセル</button>
         <button type="submit" class="primary" value="save">保存</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="tags-dialog" class="dialog">
+    <form method="dialog" id="tags-form">
+      <h2>タグの管理</h2>
+      <div class="row">
+        <input id="new-tag-name" type="text" placeholder="新しいタグの名前" aria-label="新しいタグの名前" autocomplete="off">
+        <button type="button" id="new-tag">作成</button>
+      </div>
+      <p id="tags-message" class="muted" aria-live="polite"></p>
+      <ul id="tag-manage-list" class="tag-manage"></ul>
+      <div class="row actions">
+        <span class="spacer"></span>
+        <button type="submit" value="close">閉じる</button>
       </div>
     </form>
   </dialog>
