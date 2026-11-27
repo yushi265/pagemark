@@ -175,3 +175,18 @@ test('一覧を開いたまま別タブでショートカット登録すると�
   await expect(list.locator('.card .title')).toHaveText(['記事 live']);
   await expect(list.locator('#status')).toHaveText('1 件');
 });
+
+test('編集ダイアログを開いている間に別の画面で変わった項目は、タイトルだけ直して保存しても書き戻さない', async ({ context, extensionId, extPage, server }) => {
+  const { ids, folderIds } = await seedBookmarks(extPage, sample(server));
+  const id = ids['カレーの作り方'];
+  const page = await openList(context, extensionId, `#edit=${id}`);
+  await expect(page.locator('#edit-dialog')).toBeVisible();
+  await extPage.evaluate(async ({ id, folder }) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    await (await PagemarkDb.open()).updateBookmark(id, { favorite: true, folderId: folder });
+  }, { id, folder: folderIds['旅行'] });
+  await page.locator('#edit-title').fill('タイトルだけ変更');
+  await page.locator('#edit-form button[value="save"]').click();
+  await expect.poll(async () => (await listBookmarks(extPage)).find((b) => b.id === id)?.title).toBe('タイトルだけ変更');
+  expect((await listBookmarks(extPage)).find((b) => b.id === id)).toMatchObject({ favorite: true, folderId: folderIds['旅行'] });
+});

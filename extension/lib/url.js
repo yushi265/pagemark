@@ -48,6 +48,9 @@ export function isPrivateHost(hostname) {
   // 末尾のルートドット（"intranet.local."）は同じホストを指すので、付いたままだと接尾辞の判定をすり抜ける。
   const h = String(hostname ?? '').toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (h === '' || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  // 単一ラベル（"nas" など）や home.arpa・lan は LAN 内の名前解決に使われる名前空間なので、名前だけで内部とみなす。
+  if (!h.includes('.') && !h.includes(':')) return true;
+  if (h === 'home.arpa' || h.endsWith('.home.arpa') || h.endsWith('.lan') || h.endsWith('.intranet') || h.endsWith('.corp')) return true;
   const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (v4) {
     const [a, b] = [Number(v4[1]), Number(v4[2])];

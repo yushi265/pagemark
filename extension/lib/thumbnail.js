@@ -38,6 +38,8 @@ async function fetchBytes(url, ms, { followRedirects = true } = {}) {
     return new Blob(chunks, { type: res.headers.get('content-type') ?? '' });
   } finally {
     clearTimeout(timer);
+    // 失敗で本文を読まずに戻ったときも、送られ続ける本文の受信を止める（読み終えた後の abort は何もしない）。
+    controller.abort();
   }
 }
 

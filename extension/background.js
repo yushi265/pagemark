@@ -129,7 +129,9 @@ async function flashBadge(tabId, text, color) {
 async function targetStillShowing(tab) {
   try {
     const now = await chrome.tabs.get(tab.id);
-    return now.active && normalizeUrl(now.url) === normalizeUrl(tab.url);
+    if (!now.active || normalizeUrl(now.url) !== normalizeUrl(tab.url)) return false;
+    // 自分のウィンドウ内でアクティブなだけでは、利用者が別ウィンドウへ移っていても表示中と判定してしまう。
+    return (await chrome.windows.get(now.windowId)).focused;
   } catch {
     return false;
   }
@@ -148,6 +150,7 @@ async function openEditor(tab, result) {
     if (result.status === 'exists') {
       await chrome.tabs.create({
         url: chrome.runtime.getURL(`${LIST_PAGE}#edit=${result.bookmark.id}`),
+        windowId: tab.windowId,
         index: tab.index + 1,
         active: showing,
       });
@@ -220,7 +223,7 @@ export function backupNow() {
       await chrome.alarms.clear(BACKUP_RETRY_ALARM);
       // 手動で取った直後に予定どおりの自動実行が来ると、ほぼ同じ世代が古い復元点を押し出してしまう。
       await scheduleBackup();
-    } else if (!result.pending) {
+    } else if (!result.pending && result.current !== false) {
       // 失敗のまま次の周期（最長 1 週間）まで待つと、その間の変更が守られない。
       await chrome.alarms.create(BACKUP_RETRY_ALARM, { delayInMinutes: BACKUP_RETRY_MINUTES });
     }
@@ -237,7 +240,9 @@ async function settlePendingBackup(downloadId) {
   for (const id of ids) {
     const result = await finalizeBackup(await backupDeps(), id);
     // onChanged で中断を知ったときも、次の周期まで待たずに再試行する。
-    if (result && !result.ok) await chrome.alarms.create(BACKUP_RETRY_ALARM, { delayInMinutes: BACKUP_RETRY_MINUTES });
+    if (result && !result.ok && result.current) {
+      await chrome.alarms.create(BACKUP_RETRY_ALARM, { delayInMinutes: BACKUP_RETRY_MINUTES });
+    }
   }
 }
 

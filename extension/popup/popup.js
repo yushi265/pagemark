@@ -125,7 +125,15 @@ async function submit(event) {
   const title = $('title').value;
   try {
     if (state.bookmark) {
-      state.bookmark = await db.updateBookmark(state.bookmark.id, { title, folderId, favorite: state.favorite }, { expectedUrl: state.bookmark.url });
+      // popup を開いている間に一覧で変えた項目を古い値で書き戻さないよう、ここで変えた項目だけを保存する。
+      const shown = state.bookmark;
+      const patch = {};
+      if (title !== shown.title) patch.title = title;
+      if (folderId !== (shown.folderId ?? null)) patch.folderId = folderId;
+      if (state.favorite !== shown.favorite) patch.favorite = state.favorite;
+      state.bookmark = Object.keys(patch).length
+        ? await db.updateBookmark(shown.id, patch, { expectedUrl: shown.url })
+        : shown;
       showNotice('保存しました');
     } else {
       button.textContent = '登録中…';

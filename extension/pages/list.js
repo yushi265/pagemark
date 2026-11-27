@@ -498,6 +498,7 @@ function openEdit(id) {
   editState.id = id;
   editState.url = bm.url;
   editState.favorite = bm.favorite;
+  editState.initial = { title: bm.title, folderId: bm.folderId ?? null, favorite: bm.favorite };
   $('edit-url').href = bm.url;
   $('edit-url').textContent = bm.url;
   $('edit-title').value = bm.title;
@@ -540,11 +541,13 @@ $('edit-delete').addEventListener('click', async () => {
 $('edit-dialog').addEventListener('close', async () => {
   if ($('edit-dialog').returnValue !== 'save' || !editState.id) return;
   try {
-    await state.db.updateBookmark(
-      editState.id,
-      { title: $('edit-title').value, folderId: $('edit-folder').value || null, favorite: editState.favorite },
-      { expectedUrl: editState.url },
-    );
+    // 開いている間に別の画面で変わった項目を古い値で書き戻さないよう、ここで変えた項目だけを保存する。
+    const patch = {};
+    if ($('edit-title').value !== editState.initial.title) patch.title = $('edit-title').value;
+    if (($('edit-folder').value || null) !== editState.initial.folderId) patch.folderId = $('edit-folder').value || null;
+    if (editState.favorite !== editState.initial.favorite) patch.favorite = editState.favorite;
+    if (Object.keys(patch).length === 0) return;
+    await state.db.updateBookmark(editState.id, patch, { expectedUrl: editState.url });
     await afterMutation();
   } catch (e) {
     setStatus(`保存できませんでした: ${e.message}`);

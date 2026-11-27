@@ -106,7 +106,11 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
   $('import-file').addEventListener('change', async () => {
     const file = $('import-file').files[0];
     $('import-file').value = '';
-    if (!file || importing) return;
+    if (!file) return;
+    if (importing) {
+      setStatus('前の読み込みが終わってから選んでください');
+      return;
+    }
     importing = true;
     $('import').disabled = true;
     try {

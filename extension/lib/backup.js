@@ -98,65 +98,75 @@ async function blobToDataUrl(blob) {
 }
 
 async function loadState(storage) {
-  return { ...emptyBackupState(), ...((await storage.get(BACKUP_STATE_KEY))[BACKUP_STATE_KEY] ?? {}) };
+  const raw = (await storage.get(BACKUP_STATE_KEY))[BACKUP_STATE_KEY] ?? {};
+  const state = { ...emptyBackupState(), ...raw };
+  // 保留を 1 件だけ持っていた以前の形式から引き継ぐ。捨てると、その保存は記録も世代管理もされない。
+  if (raw.pending) {
+    state.pendings = [...(state.pendings ?? []), raw.pending];
+    delete state.pending;
+  }
+  return state;
 }
 
-const finalizing = new Map();
-
-// 保存の完了は runBackup の待機と onChanged（Service Worker の再起動後も届く）の両方から知らされるので、
-// 同じダウンロードを二重に記録しないよう、保留中の記録と一致したときに 1 回だけ確定する。
-export function finalizeBackup(deps, downloadId) {
-  if (!finalizing.has(downloadId)) {
-    finalizing.set(
-      downloadId,
-      doFinalize(deps, downloadId).finally(() => finalizing.delete(downloadId)),
-    );
-  }
-  return finalizing.get(downloadId);
+// runBackup・onChanged・起動時の確定がそれぞれ状態全体を読み書きするので、並行すると互いの保留や記録を
+// 古い内容で上書きしてしまう。状態の読み書きはすべてこの 1 本の列に並べる。
+let stateChain = Promise.resolve();
+function withState(storage, fn) {
+  const run = stateChain.then(async () => {
+    const state = await loadState(storage);
+    const { result, save = true } = await fn(state);
+    if (save) await storage.set({ [BACKUP_STATE_KEY]: state });
+    return result;
+  });
+  stateChain = run.catch(() => {});
+  return run;
 }
 
-async function doFinalize({ downloads, storage, settings, extensionId }, downloadId) {
-  const state = await loadState(storage);
-  const pending = state.pendings.find((p) => p.downloadId === downloadId);
-  if (!pending) return null;
-  const [item] = await downloads.search({ id: downloadId });
-  if (!item || item.state === 'in_progress') return null;
-  state.pendings = state.pendings.filter((p) => p.downloadId !== downloadId);
-  if (item.state === 'interrupted') {
-    state.lastError = { at: pending.at, message: `保存が中断されました（${item.error ?? '理由不明'}）` };
-    await storage.set({ [BACKUP_STATE_KEY]: state });
-    return { ok: false, error: state.lastError.message };
-  }
-  // 確定前に履歴が消えて ID が別のダウンロードに再利用されていたら、それをバックアップとして記録しない。
-  if (pending.startTime && (item.startTime !== pending.startTime || item.byExtensionId !== extensionId)) {
-    state.lastError = { at: pending.at, message: '保存したバックアップをダウンロード履歴で見つけられませんでした' };
-    await storage.set({ [BACKUP_STATE_KEY]: state });
-    return { ok: false, error: state.lastError.message };
-  }
-  state.records = [
-    ...state.records,
-    { downloadId, filename: item.filename, startTime: item.startTime, at: pending.at, count: pending.count },
-  ];
-  const pruned = await pruneBackups(downloads, state.records, settings.backupKeep, extensionId);
-  state.records = pruned.kept;
-  state.lastSuccessAt = Math.max(state.lastSuccessAt ?? 0, pending.at);
-  state.lastError = null;
-  state.lastFile = item.filename;
-  await storage.set({ [BACKUP_STATE_KEY]: state });
-  return { ok: true, filename: item.filename, count: pending.count, removed: pruned.removed.length };
+// 失敗を記録したとき、それより新しい成功があれば利用者に見せる必要も再試行する必要もない。
+function failure(state, at, message) {
+  state.lastError = { at, message };
+  return { ok: false, error: message, current: at >= (state.lastSuccessAt ?? 0) };
+}
+
+export function finalizeBackup({ downloads, storage, settings, extensionId }, downloadId) {
+  return withState(storage, async (state) => {
+    const pending = state.pendings.find((p) => p.downloadId === downloadId);
+    if (!pending) return { result: null, save: false };
+    const [item] = await downloads.search({ id: downloadId });
+    if (item?.state === 'in_progress') return { result: null, save: false };
+    state.pendings = state.pendings.filter((p) => p.downloadId !== downloadId);
+    if (item?.state === 'interrupted') {
+      return { result: failure(state, pending.at, `保存が中断されました（${item.error ?? '理由不明'}）`) };
+    }
+    // 履歴が消えた、または確定前に ID が別のダウンロードに再利用されていたら、バックアップとして記録しない。
+    if (!item || (pending.startTime && (item.startTime !== pending.startTime || item.byExtensionId !== extensionId))) {
+      return { result: failure(state, pending.at, '保存したバックアップをダウンロード履歴で見つけられませんでした') };
+    }
+    state.records = [
+      ...state.records,
+      { downloadId, filename: item.filename, startTime: item.startTime, at: pending.at, count: pending.count },
+    ];
+    const pruned = await pruneBackups(downloads, state.records, settings.backupKeep, extensionId);
+    state.records = pruned.kept;
+    // 古い保留が後から終わっても、それより新しい成功・失敗の表示は書き換えない。
+    if (pending.at >= (state.lastSuccessAt ?? 0)) {
+      state.lastSuccessAt = pending.at;
+      state.lastFile = item.filename;
+    }
+    if (!state.lastError || state.lastError.at <= pending.at) state.lastError = null;
+    return { result: { ok: true, filename: item.filename, count: pending.count, removed: pruned.removed.length } };
+  });
 }
 
 // Service Worker では URL.createObjectURL が使えないので、downloads.download には data URL で渡す。
 export async function runBackup(deps) {
   const { createExport, downloads, storage, now = () => Date.now() } = deps;
   const startedAt = now();
-  const fail = async (message) => {
-    const state = await loadState(storage);
-    state.lastAttemptAt = startedAt;
-    state.lastError = { at: startedAt, message };
-    await storage.set({ [BACKUP_STATE_KEY]: state });
-    return { ok: false, error: message };
-  };
+  const fail = (message) =>
+    withState(storage, async (state) => {
+      state.lastAttemptAt = startedAt;
+      return { result: failure(state, startedAt, message) };
+    });
   let downloadId;
   let count;
   try {
@@ -174,10 +184,11 @@ export async function runBackup(deps) {
   // 待っている間に Service Worker が止まっても完了を記録できるよう、待つ前に保留として残す。
   // 前の保存がまだ終わっていないこともあるので、上書きせず並べて持つ（上書きすると後で終わった分が世代管理から漏れる）。
   const [started] = await downloads.search({ id: downloadId });
-  const state = await loadState(storage);
-  state.lastAttemptAt = startedAt;
-  state.pendings = [...state.pendings, { downloadId, at: startedAt, count, startTime: started?.startTime ?? null }];
-  await storage.set({ [BACKUP_STATE_KEY]: state });
+  await withState(storage, async (state) => {
+    state.lastAttemptAt = startedAt;
+    state.pendings = [...state.pendings, { downloadId, at: startedAt, count, startTime: started?.startTime ?? null }];
+    return { result: null };
+  });
   const settle = async () => {
     const result = await finalizeBackup(deps, downloadId);
     if (result) return result;
@@ -193,10 +204,10 @@ export async function runBackup(deps) {
   } catch (e) {
     if (String(e?.message).startsWith('保存が中断')) return (await settle()) ?? fail(e.message);
     const message = `保存がまだ終わっていません（終わったら記録します）: ${e.message}`;
-    const waiting = await loadState(storage);
-    waiting.lastError = { at: startedAt, message };
-    await storage.set({ [BACKUP_STATE_KEY]: waiting });
-    return { ok: false, error: message, pending: true };
+    return withState(storage, async (state) => {
+      failure(state, startedAt, message);
+      return { result: { ok: false, error: message, pending: true } };
+    });
   }
   return (await settle()) ?? fail('保存の記録に失敗しました');
 }

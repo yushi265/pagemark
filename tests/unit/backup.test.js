@@ -195,12 +195,68 @@ describe('runBackup', () => {
     expect(storage.data[BACKUP_STATE_KEY].lastSuccessAt).toBe(2);
   });
 
+  it('並行して確定・開始しても、互いの保留や記録を上書きしない', async () => {
+    const downloads = fakeDownloads({ manual: true });
+    const storage = fakeStorage();
+    let t = 1;
+    const deps = { createExport: exportOf(), downloads, storage, settings: { backupIntervalHours: 24, backupKeep: 10 }, extensionId: 'EXT', now: () => t, downloadTimeoutMs: 10 };
+    await runBackup(deps);
+    downloads.items.get(100).state = 'complete';
+    t = 2;
+    const [, second] = await Promise.all([finalizeBackup(deps, 100), runBackup(deps)]);
+    expect(second.pending).toBe(true);
+    const state = storage.data[BACKUP_STATE_KEY];
+    expect(state.records.map((r) => r.downloadId)).toEqual([100]);
+    expect(state.pendings.map((p) => p.downloadId)).toEqual([101]);
+  });
+
+  it('古い保留が後から終わっても、新しい失敗の表示は消さない', async () => {
+    const downloads = fakeDownloads({ manual: true });
+    const storage = fakeStorage();
+    let t = 1;
+    const deps = { createExport: exportOf(), downloads, storage, settings, extensionId: 'EXT', now: () => t, downloadTimeoutMs: 10 };
+    await runBackup(deps);
+    t = 5;
+    await runBackup({ ...deps, createExport: async () => { throw new Error('export failed'); } });
+    downloads.items.get(100).state = 'complete';
+    await finalizeBackup(deps, 100);
+    const state = storage.data[BACKUP_STATE_KEY];
+    expect(state.lastSuccessAt).toBe(1);
+    expect(state.lastError).toEqual({ at: 5, message: 'export failed' });
+  });
+
+  it('新しい成功より古い保留が中断しても、再試行の対象にしない', async () => {
+    const downloads = fakeDownloads({ manual: true });
+    const storage = fakeStorage({ [BACKUP_STATE_KEY]: { records: [], pendings: [{ downloadId: 100, at: 1, count: 1, startTime: 's100' }], lastSuccessAt: 9 } });
+    downloads.items.set(100, { id: 100, state: 'interrupted', error: 'NETWORK_FAILED', byExtensionId: 'EXT', startTime: 's100' });
+    const result = await finalizeBackup({ downloads, storage, settings, extensionId: 'EXT' }, 100);
+    expect(result).toMatchObject({ ok: false, current: false });
+  });
+
+  it('ダウンロード履歴から消えた保留は、記録せずに片付けて理由を残す', async () => {
+    const downloads = fakeDownloads({ manual: true });
+    const storage = fakeStorage({ [BACKUP_STATE_KEY]: { records: [], pendings: [{ downloadId: 55, at: 3, count: 1, startTime: 'x' }] } });
+    const result = await finalizeBackup({ downloads, storage, settings, extensionId: 'EXT' }, 55);
+    expect(result.ok).toBe(false);
+    expect(storage.data[BACKUP_STATE_KEY].pendings).toEqual([]);
+  });
+
+  it('以前の形式（保留 1 件）の状態も引き継いで確定する', async () => {
+    const downloads = fakeDownloads({ manual: true });
+    downloads.items.set(77, { id: 77, state: 'complete', filename: '/dl/pagemark-backup/a.json', byExtensionId: 'EXT', startTime: 's77', exists: true });
+    const storage = fakeStorage({ [BACKUP_STATE_KEY]: { records: [], pending: { downloadId: 77, at: 4, count: 2 } } });
+    const result = await finalizeBackup({ downloads, storage, settings, extensionId: 'EXT' }, 77);
+    expect(result.ok).toBe(true);
+    expect(storage.data[BACKUP_STATE_KEY].records.map((r) => r.downloadId)).toEqual([77]);
+    expect(storage.data[BACKUP_STATE_KEY].pending).toBeUndefined();
+  });
+
   it('失敗は日時と理由を記録し、前回の成功と記録は残す', async () => {
     const storage = fakeStorage({
       [BACKUP_STATE_KEY]: { records: [{ downloadId: 7, at: 1 }], lastSuccessAt: 1, lastError: null },
     });
     const result = await runBackup({ createExport: exportOf(), downloads: fakeDownloads({ failDownload: 'Invalid filename' }), storage, settings, now: () => 500 });
-    expect(result).toEqual({ ok: false, error: 'Invalid filename' });
+    expect(result).toMatchObject({ ok: false, error: 'Invalid filename' });
     const state = storage.data[BACKUP_STATE_KEY];
     expect(state.lastError).toEqual({ at: 500, message: 'Invalid filename' });
     expect(state.lastSuccessAt).toBe(1);
@@ -218,7 +274,7 @@ describe('runBackup', () => {
   it('書き出しの作成で失敗しても記録する', async () => {
     const storage = fakeStorage();
     const result = await runBackup({ createExport: async () => { throw new Error('db closed'); }, downloads: fakeDownloads(), storage, settings, now: () => 3 });
-    expect(result).toEqual({ ok: false, error: 'db closed' });
+    expect(result).toMatchObject({ ok: false, error: 'db closed' });
   });
 });
 
