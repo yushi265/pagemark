@@ -10,6 +10,18 @@ import { setupTransfer } from './transfer-ui.js';
 import { ALL, ROOT, filterBookmarks, tagCounts } from '../lib/bookmark-filter.js';
 import { TagInput } from '../lib/tag-input.js';
 import { compareTags, tagChanges } from '../lib/tags.js';
+import { isActive } from '../lib/video-status.js';
+import {
+  videosByBookmark,
+  videoChip,
+  videoRow,
+  applyProgress,
+  runVideoAction,
+  videoFolderState,
+  renderPermissionBanner,
+  chooseVideoFolder,
+  DEFAULT_VIDEO_DIR,
+} from '../lib/video-view.js';
 
 const DRAG_FOLDER = 'application/x-pagemark-folder';
 const DRAG_BOOKMARK = 'application/x-pagemark-bookmark';
@@ -33,6 +45,9 @@ const state = {
   searchIds: null,
   view: [],
   expanded: loadExpanded(),
+  videoList: [],
+  videos: new Map(),
+  videoOnly: false,
 };
 
 let dragging = null;
@@ -128,7 +143,10 @@ function createCard(item) {
   const img = document.createElement('img');
   img.alt = '';
   img.draggable = false;
-  thumb.append(img);
+  const chip = document.createElement('span');
+  chip.className = 'video-chip';
+  chip.hidden = true;
+  thumb.append(img, chip);
 
   const body = document.createElement('div');
   body.className = 'body';
@@ -207,6 +225,11 @@ function updateCard(card, item) {
   card.dataset.link = label.cls;
   const star = tools.querySelector('[data-action="star"]');
   star.setAttribute('aria-pressed', String(bm.favorite));
+  const videoMark = videoChip(state.videos.get(bm.id));
+  const videoEl = thumbLink.querySelector('.video-chip');
+  videoEl.hidden = !videoMark;
+  videoEl.textContent = videoMark?.text ?? '';
+  videoEl.className = `video-chip ${videoMark?.cls ?? ''}`;
 
   const img = thumbLink.querySelector('img');
   const thumbKey = `${bm.id}:${bm.thumbKind}:${thumbGeneration.get(bm.id) ?? 0}`;
@@ -290,6 +313,7 @@ function computeView() {
     folder: state.selected,
     favOnly: state.favOnly,
     tagIds: state.tagFilter,
+    onlyIds: state.videoOnly ? new Set(state.videos.keys()) : null,
   }).map((b) => ({ id: b.id }));
 }
 
@@ -301,7 +325,9 @@ function renderView({ resetScroll = false } = {}) {
   if (state.view.length === 0) {
     empty.textContent = state.searchIds
       ? '検索に一致するブックマークはありません'
-      : state.tagFilter.length > 0
+      : state.videoOnly
+        ? '動画を保存したブックマークはありません'
+        : state.tagFilter.length > 0
         ? '選んだタグがすべて付いたブックマークはありません'
         : state.favOnly
           ? 'お気に入りはまだありません'
@@ -310,6 +336,7 @@ function renderView({ resetScroll = false } = {}) {
   const where = [];
   if (state.searchIds) where.push('全フォルダから検索');
   if (state.tagFilter.length > 0) where.push(`タグ: ${state.tagFilter.map((id) => state.tagNames.get(id)).join('・')}`);
+  if (state.videoOnly) where.push('動画あり');
   setStatus(`${state.view.length.toLocaleString()} 件${where.length ? `（${where.join('、')}）` : ''}`);
   enqueueRemainingChecks();
 }
@@ -452,7 +479,25 @@ async function reloadData() {
   renderTree();
   renderTagFilter();
   if ($('tags-dialog').open) renderTagManager();
+  await reloadVideos({ render: false });
   renderView();
+  grid.refreshAll();
+}
+
+// 動画の記録だけが変わったとき（保存の進み具合・完了）は、ブックマーク全体を読み直さずに描き直す。
+async function reloadVideos({ render = true } = {}) {
+  const [list, folder] = await Promise.all([state.db.listVideos(), videoFolderState(state.db)]);
+  state.videoList = list;
+  state.videos = videosByBookmark(list, state.bookmarks);
+  $('video-count').textContent = String(state.videos.size);
+  $('video-filter').setAttribute('aria-pressed', String(state.videoOnly));
+  const active = [...state.videos.values()].flat().filter(isActive).length;
+  $('video-saving').hidden = active === 0;
+  $('video-saving').textContent = `保存中・保存待ち ${active} 件`;
+  renderPermissionBanner($('video-permission'), folder, { onChange: () => reloadVideos() });
+  if ($('edit-dialog').open) renderEditVideos();
+  if (!render) return;
+  if (state.videoOnly) renderView();
   grid.refreshAll();
 }
 
@@ -527,9 +572,28 @@ function openEdit(id) {
   $('edit-favorite').setAttribute('aria-pressed', String(bm.favorite));
   $('edit-meta').textContent = `登録 ${formatDateTime(bm.createdAt)}`;
   renderEditLink(id);
+  renderEditVideos();
   $('edit-dialog').returnValue = '';
   $('edit-dialog').showModal();
 }
+
+function renderEditVideos() {
+  const videos = state.videos.get(editState.id) ?? [];
+  $('edit-videos-field').hidden = videos.length === 0;
+  $('edit-videos').replaceChildren(...videos.map((v) => videoRow(v, { forget: true })));
+}
+
+$('edit-videos').addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-video-action]');
+  const video = state.videoList.find((v) => v.id === button?.closest('.video-row')?.dataset.videoId);
+  if (!video) return;
+  try {
+    await runVideoAction(button.dataset.videoAction, video, { db: state.db });
+  } catch (e) {
+    setStatus(`動画の操作ができませんでした: ${e.message}`);
+  }
+  await reloadVideos();
+});
 
 $('edit-favorite').addEventListener('click', () => {
   editState.favorite = !editState.favorite;
@@ -1007,6 +1071,36 @@ $('new-folder').addEventListener('click', () => {
   createFolder(parent).catch((e) => setStatus(`作成できませんでした: ${e.message}`));
 });
 
+$('video-filter').addEventListener('click', () => {
+  state.videoOnly = !state.videoOnly;
+  $('video-filter').setAttribute('aria-pressed', String(state.videoOnly));
+  renderView({ resetScroll: true });
+});
+
+async function renderVideoDest(message = '') {
+  const folder = await videoFolderState(state.db);
+  $('setting-video-dest').textContent = folder.handle ? `フォルダ「${folder.name}」` : DEFAULT_VIDEO_DIR;
+  $('setting-video-reset').hidden = !folder.handle;
+  $('setting-video-message').textContent = message;
+}
+
+$('settings-open').addEventListener('click', () => renderVideoDest());
+$('setting-video-choose').addEventListener('click', async () => {
+  try {
+    const handle = await chooseVideoFolder(state.db);
+    await renderVideoDest(`これからの動画は「${handle.name}」に保存します。`);
+  } catch (e) {
+    // 選ぶダイアログを閉じただけのときは、今の保存先のままにする。
+    await renderVideoDest(e.name === 'AbortError' ? '' : `フォルダを選べませんでした: ${e.message}`);
+  }
+  await reloadVideos();
+});
+$('setting-video-reset').addEventListener('click', async () => {
+  await state.db.setVideoFolder(null);
+  await renderVideoDest(`これからの動画は ${DEFAULT_VIDEO_DIR} に保存します。`);
+  await reloadVideos();
+});
+
 $('fav-filter').addEventListener('click', () => {
   state.favOnly = !state.favOnly;
   $('fav-filter').setAttribute('aria-pressed', String(state.favOnly));
@@ -1064,6 +1158,14 @@ $('search').addEventListener('input', () => {
 
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type === 'dataChanged') scheduleReload();
+  else if (message?.type === 'videosChanged') reloadVideos().catch((e) => setStatus(e.message));
+  else if (message?.type === 'video:progress') {
+    const video = state.videoList.find((v) => v.id === message.id);
+    if (!video) return;
+    video.progress = message.progress;
+    grid.refresh(video.bookmarkId);
+    if ($('edit-dialog').open && editState.id === video.bookmarkId) applyProgress($('edit-videos'), message);
+  }
 });
 
 let reloadTimer = 0;

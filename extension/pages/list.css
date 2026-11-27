@@ -97,15 +97,16 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .link-button { border: none; background: none; color: var(--accent); }
 .tag-filter { display: flex; flex-wrap: wrap; gap: 4px; }
 .tag-filter .muted { margin: 0; }
-.tag-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px; max-width: 100%; }
+.tag-toggle, .video-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12px; max-width: 100%; }
 .tag-toggle span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tag-toggle .count { color: var(--fg-sub); }
-.tag-toggle[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
-.tag-toggle[aria-pressed='true'] .count { color: inherit; opacity: 0.85; }
+.tag-toggle .count, .video-toggle .count { color: var(--fg-sub); }
+.tag-toggle[aria-pressed='true'], .video-toggle[aria-pressed='true'] { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.tag-toggle[aria-pressed='true'] .count, .video-toggle[aria-pressed='true'] .count { color: inherit; opacity: 0.85; }
 
 .card .tags { font-size: 12px; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-height: 1.4em; }
 
 .dialog .field { display: flex; flex-direction: column; gap: 4px; }
+.dialog .field[hidden] { display: none; }
 .dialog .field-label { font-size: 12px; color: var(--fg-sub); }
 .dialog .row > input[type='text'] { flex: 1; width: auto; }
 .dialog p.error, #tags-message.error { color: var(--danger); }
@@ -115,3 +116,15 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .tag-manage-row .count { font-size: 12px; color: var(--fg-sub); }
 .tag-manage-row button { padding: 2px 8px; font-size: 12px; }
 .tag-manage-row input, .tag-manage-row select { flex: 1; width: auto; min-width: 120px; }
+
+.top-banner:not([hidden]) { margin: 8px 16px 0; }
+.video-section { border-top: 1px solid var(--border); padding: 8px 4px 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.video-section .muted { margin: 0; }
+.card .thumb { position: relative; }
+.card .video-chip {
+  position: absolute; left: 6px; bottom: 6px; padding: 1px 8px; border-radius: 999px; font-size: 12px;
+  background: rgb(0 0 0 / 0.7); color: #fff; white-space: nowrap;
+}
+.card .video-chip.failed { background: var(--danger); }
+.card .video-chip.active { background: var(--accent); }
+.dialog .video-list { max-height: 30vh; overflow: auto; }

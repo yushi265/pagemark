@@ -6,6 +6,7 @@
   <title>pagemark</title>
   <link rel="icon" href="../icons/saved-32.png">
   <link rel="stylesheet" href="../styles/base.css">
+  <link rel="stylesheet" href="../styles/videos.css">
   <link rel="stylesheet" href="list.css">
 </head>
 <body>
@@ -22,6 +23,7 @@
     <button type="button" id="import">読み込み</button>
     <input type="file" id="import-file" accept="application/json,.json" hidden>
   </header>
+  <p id="video-permission" class="video-banner top-banner" hidden></p>
   <div class="layout">
     <aside class="sidebar">
       <div class="sidebar-actions">
@@ -36,6 +38,11 @@
           <button type="button" id="manage-tags">管理</button>
         </div>
         <div id="tag-filter" class="tag-filter"></div>
+      </section>
+      <section class="video-section" aria-label="動画">
+        <div class="tag-section-head"><span>動画</span></div>
+        <button type="button" id="video-filter" class="video-toggle" aria-pressed="false"><span>🎞 動画あり</span><span class="count" id="video-count">0</span></button>
+        <p id="video-saving" class="muted" hidden></p>
       </section>
     </aside>
     <main id="grid" class="grid" aria-label="ブックマーク">
@@ -57,6 +64,10 @@
       <div class="row">
         <span id="edit-link" class="link-status unknown"></span>
         <button type="button" id="edit-recheck">リンクを今すぐ確認</button>
+      </div>
+      <div class="field" id="edit-videos-field" hidden>
+        <span class="field-label">保存した動画（記録を外してもファイルは消えません）</span>
+        <ul id="edit-videos" class="video-list"></ul>
       </div>
       <div class="row actions">
         <button type="button" id="edit-delete" class="danger">削除</button>
@@ -112,6 +123,16 @@
         </select>
       </label>
       <p class="muted" id="setting-toolbar-note">サイドパネルを使えないブラウザでは、選んでもポップアップで開きます。</p>
+      <div class="field">
+        <span class="field-label">動画の保存先（変えるとすぐに反映します）</span>
+        <div class="row">
+          <span id="setting-video-dest"></span>
+          <span class="spacer"></span>
+          <button type="button" id="setting-video-choose">フォルダを選ぶ</button>
+          <button type="button" id="setting-video-reset" hidden>ダウンロードフォルダに戻す</button>
+        </div>
+        <p class="muted" id="setting-video-message"></p>
+      </div>
       <div class="row actions">
         <span class="spacer"></span>
         <button type="button" id="settings-cancel">キャンセル</button>

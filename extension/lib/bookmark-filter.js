@@ -10,14 +10,16 @@ export function matchesFilter(bookmark, { folder = ALL, favOnly = false, tagIds 
 }
 
 // 検索結果は関連度の順、そうでなければ新しい順に並べる。検索中はフォルダを問わない（全フォルダから探す）。
-export function filterBookmarks(bookmarks, { searchIds = null, folder = ALL, favOnly = false, tagIds = [] }) {
+// onlyIds を渡すと、その中の項目だけに絞る（動画を保存したページだけ、など）。
+export function filterBookmarks(bookmarks, { searchIds = null, folder = ALL, favOnly = false, tagIds = [], onlyIds = null }) {
+  const allowed = (b) => !onlyIds || onlyIds.has(b.id);
   if (searchIds) {
     return searchIds
       .map((id) => bookmarks.get(id))
-      .filter((b) => b && matchesFilter(b, { favOnly, tagIds }));
+      .filter((b) => b && allowed(b) && matchesFilter(b, { favOnly, tagIds }));
   }
   return [...bookmarks.values()]
-    .filter((b) => matchesFilter(b, { folder, favOnly, tagIds }))
+    .filter((b) => allowed(b) && matchesFilter(b, { folder, favOnly, tagIds }))
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 

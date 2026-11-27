@@ -5,6 +5,7 @@ import { flattenTree } from '../lib/folder-tree.js';
 import { compareTags } from '../lib/tags.js';
 import { hostnameOf, normalizeUrl } from '../lib/url.js';
 import { notifyDataChanged } from '../lib/messaging.js';
+import { createPageVideos } from './page-videos.js';
 
 const $ = (id) => document.getElementById(id);
 const LIST_URL = chrome.runtime.getURL('pages/list.html');
@@ -28,6 +29,7 @@ const state = {
 };
 
 let editor;
+let pageVideos;
 
 function faviconUrl(pageUrl) {
   const url = new URL(chrome.runtime.getURL('/_favicon/'));
@@ -52,7 +54,10 @@ async function showActiveTab() {
   const tab = await activeTab();
   state.currentKey = normalizeUrl(tab?.url);
   markCurrent();
-  await editor.show(tab?.id ?? null).catch((e) => editor.showNotice(e.message, true));
+  await Promise.all([
+    editor.show(tab?.id ?? null).catch((e) => editor.showNotice(e.message, true)),
+    pageVideos.show(tab?.id ?? null).catch(() => {}),
+  ]);
 }
 
 
@@ -270,6 +275,7 @@ chrome.runtime.onMessage.addListener((message) => {
   reloadTimer = setTimeout(async () => {
     await reloadList();
     if (!editor.isDirty()) await showActiveTab();
+    else await pageVideos.render().catch(() => {});
   }, 100);
 });
 
@@ -300,6 +306,7 @@ chrome.tabs.onAttached.addListener((_tabId, info) => {
 async function boot() {
   state.db = await PagemarkDb.open();
   state.windowId = await resolveWindowId();
+  pageVideos = createPageVideos({ db: state.db });
   editor = createPageEditor({ db: state.db, onChange: () => reloadList() });
   await Promise.all([reloadList(), showActiveTab()]);
   document.body.dataset.ready = 'true';
