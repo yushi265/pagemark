@@ -55,7 +55,11 @@ async function recordLoad(tabId, url, at, { committedAgain = false } = {}) {
     return;
   }
   // ソース表示に移ったことは tabs.onUpdated が先に知らせているので、その表示の確定は閲覧の区切りのままにしておく。
-  if (prev?.key === null && prev.url === `view-source:${url}`) return;
+  // 印を残したままにすると、同じ URL へ戻ったときの確定までソース表示のものとして捨ててしまう。
+  if (prev?.key === null && prev.url === `view-source:${url}`) {
+    await chrome.storage.session.set({ [loadKey(tabId)]: { key: null, url: null } });
+    return;
+  }
   if (!prev || prev.key !== key || (committedAgain && prev.url === url)) {
     await chrome.storage.session.set({ [loadKey(tabId)]: { key, url, at } });
     await chrome.storage.session.remove(noticeKey(tabId));
