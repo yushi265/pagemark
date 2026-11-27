@@ -64,10 +64,12 @@ function breakCycles(folders) {
     const seen = new Set([f.id]);
     let cur = f.parentId ? byId.get(f.parentId) : null;
     while (cur) {
-      if (seen.has(cur.id)) {
+      if (cur.id === f.id) {
         f.parentId = null;
         break;
       }
+      // 循環の外から循環へぶら下がっているだけのフォルダまで切ると、正しい置き場所を失う。
+      if (seen.has(cur.id)) break;
       seen.add(cur.id);
       cur = cur.parentId ? byId.get(cur.parentId) : null;
     }
@@ -87,7 +89,7 @@ export function parseExport(json) {
 
   const folders = data.folders.map((f) => {
     if (typeof f?.id !== 'string' || !str(f.name).trim()) throw new ValidationError('フォルダのデータが壊れています');
-    return { id: f.id, name: f.name.trim(), parentId: typeof f.parentId === 'string' ? f.parentId : null, createdAt: time(f.createdAt, Date.now()) };
+    return { id: f.id, name: f.name.trim(), parentId: typeof f.parentId === 'string' && f.parentId !== '' ? f.parentId : null, createdAt: time(f.createdAt, Date.now()) };
   });
   const folderIds = new Set(folders.map((f) => f.id));
   if (folderIds.size !== folders.length) throw new ValidationError('同じ ID のフォルダが複数あります');

@@ -93,3 +93,12 @@ describe('importRecords', () => {
     expect((await db.listBookmarks()).map((b) => b.id)).toEqual([keep.id]);
   });
 });
+
+describe('putLinkCheck', () => {
+  it('確かめた URL と今の URL が違えば（置き換え読み込み後など）保存しない', async () => {
+    const bm = await add('https://a.example/');
+    expect(await db.putLinkCheck(bm.id, { state: 'ok', checkedAt: 1 }, 'https://other.example/')).toBeNull();
+    expect(await db.getLinkCheck(bm.id)).toBeNull();
+    expect(await db.putLinkCheck(bm.id, { state: 'ok', checkedAt: 1 }, 'https://a.example/')).toMatchObject({ state: 'ok' });
+  });
+});

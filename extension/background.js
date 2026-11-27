@@ -1,7 +1,7 @@
 import { PagemarkDb } from './lib/db.js';
 import { normalizeUrl } from './lib/url.js';
 import { getPriorVisits } from './lib/visits.js';
-import { registerTab } from './lib/register.js';
+import { registerTab, PageChangedError } from './lib/register.js';
 import { badgeFor } from './lib/badge.js';
 
 const MENU_REGISTER = 'pagemark-register';
@@ -99,7 +99,7 @@ async function refreshAllTabs(options) {
   await Promise.all(tabs.map((t) => refreshTab(t.id, options)));
 }
 
-// 開いている一覧ページへ知らせる。Service Worker 自身の onMessage には届かないので、受け手がいなければ失敗して構わない。
+// 一覧ページが開いていないと送信は失敗するが、知らせる相手がいないだけなので無視する。
 function broadcastDataChanged() {
   chrome.runtime.sendMessage({ type: 'dataChanged' }).catch(() => {});
 }
@@ -138,7 +138,8 @@ export async function quickRegister(tab) {
   }
   try {
     const result = await registerTab(await getDb(), target);
-    await refreshTab(target.id);
+    // 操作したタブだけ描き直すと、同じページを開いている他のタブが未登録の表示のまま残る。
+    await refreshAllTabs({ reuseVisits: true });
     if (result.status === 'created') {
       await flashBadge(target.id, '✓', '#15803d');
       broadcastDataChanged();
@@ -168,12 +169,14 @@ async function handleMessage(message) {
       return getPageState(message.tabId);
     case 'register': {
       const tab = await chrome.tabs.get(message.tabId);
+      // popup を開いてから押すまでにタブが別ページへ移ると、前のページのタイトルで別ページを保存してしまう。
+      if (message.expectedKey && normalizeUrl(tab.url) !== message.expectedKey) throw new PageChangedError();
       const result = await registerTab(await getDb(), tab, {
         title: message.title,
         folderId: message.folderId ?? null,
         favorite: message.favorite ?? false,
       });
-      await refreshTab(tab.id);
+      await refreshAllTabs({ reuseVisits: true });
       return { status: result.status, bookmark: result.bookmark, thumbAttempts: result.thumbAttempts };
     }
     case 'takeNotice': {

@@ -9,7 +9,7 @@ main { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .visit.seen { border-left: 4px solid var(--warn); }
 .notice { margin: 0; color: var(--ok); font-size: 13px; }
 .notice.error { color: var(--danger); }
-form { display: flex; flex-direction: column; gap: 8px; }
+form:not([hidden]) { display: flex; flex-direction: column; gap: 8px; }
 label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--fg-sub); }
 label input, label select { color: var(--fg); font-size: 14px; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

@@ -107,6 +107,39 @@ describe('JSON 書き出し・読み込み', () => {
     expect(Math.abs(one.createdAt - Date.now())).toBeLessThan(5000);
   });
 
+  it('循環にぶら下がっているだけのフォルダは元の親の下に残す', () => {
+    const parsed = parseExport({
+      format: 'pagemark',
+      version: 1,
+      folders: [
+        { id: 'c', name: 'C', parentId: 'a' },
+        { id: 'a', name: 'A', parentId: 'b' },
+        { id: 'b', name: 'B', parentId: 'a' },
+      ],
+      bookmarks: [],
+    });
+    const parents = Object.fromEntries(parsed.folders.map((f) => [f.id, f.parentId]));
+    expect(parents.c).toBe('a');
+    expect([parents.a, parents.b].filter((p) => p === null)).toHaveLength(1);
+  });
+
+  it('空文字の親フォルダ ID はルート扱いにする', () => {
+    const parsed = parseExport({ format: 'pagemark', version: 1, folders: [{ id: 'a', name: 'A', parentId: '' }], bookmarks: [] });
+    expect(parsed.folders[0].parentId).toBeNull();
+  });
+
+  it('書き出し中に項目が変わったら、混ざった書き出しを作らずに中止する', async () => {
+    const s = await seed(src);
+    const snapshot = await src.snapshotIndex();
+    await src.updateBookmark(s.b.id, { title: '途中で変更' });
+    const entries = src.iterateBookmarkEntries(snapshot.bookmarks);
+    await expect((async () => {
+      for await (const _ of entries) {
+        // 読み切るだけ
+      }
+    })()).rejects.toThrow('書き出し中にデータが変わりました');
+  });
+
   it('同じ ID のフォルダが複数あるファイルは読まない', () => {
     expect(() =>
       parseExport({ format: 'pagemark', version: 1, folders: [{ id: 'a', name: 'A' }, { id: 'a', name: 'B' }], bookmarks: [] }),

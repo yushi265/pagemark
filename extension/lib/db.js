@@ -17,6 +17,13 @@ export class DuplicateBookmarkError extends Error {
   }
 }
 
+export class ConcurrentChangeError extends Error {
+  constructor() {
+    super('書き出し中にデータが変わりました。もう一度書き出してください');
+    this.name = 'ConcurrentChangeError';
+  }
+}
+
 export class NotFoundError extends Error {
   constructor(what) {
     super(`${what} が見つかりません`);
@@ -263,9 +270,11 @@ export class PagemarkDb {
   }
 
 
-  async putLinkCheck(id, result) {
+  // 確認中に置き換え読み込みで同じ ID へ別ページが入ることがあるため、確かめた URL と今の URL が同じときだけ保存する。
+  async putLinkCheck(id, result, checkedUrl = null) {
     const tx = this.idb.transaction(['bookmarks', 'links'], 'readwrite');
-    if (!(await tx.objectStore('bookmarks').get(id))) {
+    const record = await tx.objectStore('bookmarks').get(id);
+    if (!record || (checkedUrl !== null && record.url !== checkedUrl)) {
       abort(tx);
       return null;
     }
@@ -333,16 +342,21 @@ export class PagemarkDb {
     return { folders, bookmarks };
   }
 
-  // 数千件のサムネイルを 1 度に読むとメモリを圧迫するため、本文・サムネイル・確認結果は 1 件ずつ読む。
+  // 数千件のサムネイルを 1 度に読むとメモリを圧迫するため 1 件ずつ読み、その間に変わった項目があれば
+  // 別ページの本文や画像が混ざった書き出しになるので中止する。
   async *iterateBookmarkEntries(records) {
     for (const record of records) {
-      const tx = this.idb.transaction(['texts', 'thumbs', 'links']);
-      const [text, thumb, link] = await Promise.all([
+      const tx = this.idb.transaction(['bookmarks', 'texts', 'thumbs', 'links']);
+      const [current, text, thumb, link] = await Promise.all([
+        tx.objectStore('bookmarks').get(record.id),
         tx.objectStore('texts').get(record.id),
         tx.objectStore('thumbs').get(record.id),
         tx.objectStore('links').get(record.id),
       ]);
       await tx.done;
+      if (!current || JSON.stringify(current) !== JSON.stringify(record)) {
+        throw new ConcurrentChangeError();
+      }
       yield { record, text: text?.text ?? '', thumb: thumb ?? null, link: link ?? null };
     }
   }

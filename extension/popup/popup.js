@@ -129,7 +129,7 @@ async function submit(event) {
       showNotice('保存しました');
     } else {
       button.textContent = '登録中…';
-      const result = await sendMessage({ type: 'register', tabId: state.tabId, title, folderId, favorite: state.favorite });
+      const result = await sendMessage({ type: 'register', tabId: state.tabId, expectedKey: state.page.key, title, folderId, favorite: state.favorite });
       state.bookmark = result.bookmark;
       showNotice(result.status === 'created' ? '登録しました' : '登録済みのページです。内容を編集できます。');
     }

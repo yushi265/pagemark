@@ -62,6 +62,7 @@ function setStatus(text) {
 
 
 const thumbCache = new Map();
+const thumbGeneration = new Map();
 const thumbLoading = new Map();
 
 async function thumbUrlFor(id) {
@@ -101,6 +102,7 @@ function evictThumbs() {
 }
 
 function dropThumb(id) {
+  thumbGeneration.set(id, (thumbGeneration.get(id) ?? 0) + 1);
   thumbLoading.delete(id);
   const url = thumbCache.get(id);
   if (url) URL.revokeObjectURL(url);
@@ -196,7 +198,7 @@ function updateCard(card, item) {
   star.setAttribute('aria-pressed', String(bm.favorite));
 
   const img = thumbLink.querySelector('img');
-  const thumbKey = `${bm.id}:${bm.thumbKind}:${bm.updatedAt}`;
+  const thumbKey = `${bm.id}:${bm.thumbKind}:${thumbGeneration.get(bm.id) ?? 0}`;
   if (card.dataset.thumbFor !== thumbKey) {
     card.dataset.thumbFor = thumbKey;
     img.removeAttribute('src');
@@ -232,8 +234,9 @@ const linkQueue = new LinkCheckQueue({
   onResult: async (item, result) => {
     if (result) {
       try {
-        const saved = await state.db.putLinkCheck(item.id, result);
+        const saved = await state.db.putLinkCheck(item.id, result, item.url);
         if (saved) state.links.set(item.id, saved);
+        else linkQueue.forget(item.id);
       } catch (e) {
         setStatus(`リンクの確認結果を保存できませんでした: ${e.message}`);
       }
@@ -378,7 +381,8 @@ function renderTree() {
 
 function select(id) {
   state.selected = id;
-  if (state.query || state.searchIds) {
+  clearTimeout(searchTimer);
+  if (state.query || state.searchIds || $('search').value) {
     searchSeq++;
     $('search').value = '';
     state.query = '';
@@ -411,13 +415,11 @@ async function reloadData() {
   state.bookmarks = new Map(bookmarks.map((b) => [b.id, b]));
   for (const [id, old] of previous) {
     const now = state.bookmarks.get(id);
-    if (!now || now.thumbKind !== old.thumbKind || now.updatedAt !== old.updatedAt || now.createdAt !== old.createdAt) {
-      dropThumb(id);
-    }
+    if (!now || ['thumbKind', 'url', 'createdAt', 'updatedAt'].some((k) => now[k] !== old[k])) dropThumb(id);
   }
   state.links = new Map(links.map((l) => [l.id, l]));
   // 置き換え読み込みなどで確認結果が消えた項目は、一覧を開き直さなくても確かめ直す。
-  for (const id of state.bookmarks.keys()) if (!state.links.has(id)) linkQueue.forget(id);
+  for (const id of state.bookmarks.keys()) if (!isFresh(state.links.get(id))) linkQueue.forget(id);
   if (state.selected !== ALL && state.selected !== ROOT && !folders.some((f) => f.id === state.selected)) {
     state.selected = ALL;
   }
