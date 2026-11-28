@@ -121,6 +121,21 @@ test(`${COUNT.toLocaleString()} 件でもサイドパネルのカードは見え
   test.setTimeout(300_000);
   await seed(extPage);
   const { windowId } = await openWindowWith(sw, [`${server.origin}/blank`]);
+  // 解放されずに残っている blob URL の数を、パネルの中から数えられるようにする。
+  await context.addInitScript(() => {
+    let live = 0;
+    const create = URL.createObjectURL;
+    const revoke = URL.revokeObjectURL;
+    URL.createObjectURL = (blob) => {
+      live++;
+      return create(blob);
+    };
+    URL.revokeObjectURL = (url) => {
+      live--;
+      revoke(url);
+    };
+    globalThis.liveBlobUrls = () => live;
+  });
   const panel = await openSidePanel(context, sw, extensionId, windowId);
   const t0 = Date.now();
   await panel.locator('#tab-bookmarks').click();
@@ -167,6 +182,10 @@ test(`${COUNT.toLocaleString()} 件でもサイドパネルのカードは見え
   const last = panel.locator('.sp-card').last();
   await expect(last.locator('img')).toHaveAttribute('src', /^blob:/);
   const loadedAfterScroll = await panel.locator('.sp-card img[src^="blob:"]').count();
+  const liveBlobUrls = await panel.evaluate(() => globalThis.liveBlobUrls());
+  // 画面から離れて外したサムネイルも、戻ってくれば付け直される。
+  await panel.evaluate(() => document.scrollingElement.scrollTo(0, 0));
+  await expect(panel.locator('.sp-card').first().locator('img')).toHaveAttribute('src', /^blob:/);
 
   const result = {
     count: COUNT,
@@ -176,7 +195,8 @@ test(`${COUNT.toLocaleString()} 件でもサイドパネルのカードは見え
     scrollSteps: scroll.steps,
     frameP50Ms: Math.round(scroll.frameP50 * 10) / 10,
     frameP95Ms: Math.round(scroll.frameP95 * 10) / 10,
-    thumbsLoadedAfterFullScroll: loadedAfterScroll,
+    thumbsShownAfterFullScroll: loadedAfterScroll,
+    liveBlobUrlsAfterFullScroll: liveBlobUrls,
   };
   console.log(JSON.stringify(result, null, 2));
   await mkdir('test-results', { recursive: true });
@@ -185,4 +205,6 @@ test(`${COUNT.toLocaleString()} 件でもサイドパネルのカードは見え
   expect(loadedInitially).toBeLessThan(15);
   expect(moreClickMs).toBeLessThan(500);
   expect(scroll.frameP95).toBeLessThan(50);
+  expect(loadedAfterScroll).toBeLessThan(15);
+  expect(liveBlobUrls).toBeLessThanOrEqual(300);
 });

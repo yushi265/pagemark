@@ -187,4 +187,9 @@ test('サイドパネル：カードのサムネイルは画面に近づいた�
   await last.scrollIntoViewIfNeeded();
   await expect(last.locator('img')).toHaveAttribute('src', /^blob:/);
   expect(await loaded()).toBeLessThan(count);
+  // 画面から離れたカードは絵を外し、戻ってきたら付け直す。
+  const first = panel.locator('.sp-card', { hasText: /^記事 0/ });
+  await expect(first.locator('img')).not.toHaveAttribute('src', /.+/);
+  await first.scrollIntoViewIfNeeded();
+  await expect(first.locator('img')).toHaveAttribute('src', /^blob:/);
 });

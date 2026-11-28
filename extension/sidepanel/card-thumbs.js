@@ -10,10 +10,11 @@ export function createCardThumbs({ db, fallbackUrl }) {
   const observer = new IntersectionObserver(
     (entries) => {
       for (const entry of entries) {
-        if (!entry.isIntersecting) continue;
-        observer.unobserve(entry.target);
         const target = targets.get(entry.target);
-        if (target) show(target);
+        if (!target) continue;
+        target.visible = entry.isIntersecting;
+        if (target.visible) show(target);
+        else hide(target);
       }
     },
     { rootMargin: PRELOAD_MARGIN },
@@ -46,11 +47,11 @@ export function createCardThumbs({ db, fallbackUrl }) {
 
   function liveKeys() {
     const keys = new Set();
-    for (const img of document.querySelectorAll('img[data-thumb-key]')) keys.add(img.dataset.thumbKey);
+    for (const img of document.querySelectorAll('img[data-thumb-key][src^="blob:"]')) keys.add(img.dataset.thumbKey);
     return keys;
   }
 
-  // 画面に出ている画像の URL を解放すると絵が消えるので、出ていないものから古い順に捨てる。
+  // 画面の近くにある画像の URL を解放すると絵が消えるので、それ以外から古い順に捨てる。
   function evict() {
     if (cache.size <= CACHE_LIMIT) return;
     const live = liveKeys();
@@ -67,7 +68,15 @@ export function createCardThumbs({ db, fallbackUrl }) {
     img.src = fallbackUrl(bm.url);
   }
 
-  async function show({ img, bm }) {
+  // 「さらに表示」で出したカードは DOM に残り続けるので、画面から離れたカードも絵を持ったままだと、
+  // 見て回った分の blob がすべて解放できず上限が効かない。離れたら外し、近づいたらキャッシュか IndexedDB から付け直す。
+  function hide({ img }) {
+    img.removeAttribute('src');
+    img.className = '';
+  }
+
+  async function show(target) {
+    const { img, bm } = target;
     const key = img.dataset.thumbKey;
     if (!bm.thumbKind) return showFallback(img, bm);
     let url = null;
@@ -76,7 +85,7 @@ export function createCardThumbs({ db, fallbackUrl }) {
     } catch {
       // 読めないサムネイルは一覧ページと同じく、サイトのアイコンで代わりにする。
     }
-    if (!img.isConnected || img.dataset.thumbKey !== key) return;
+    if (!img.isConnected || img.dataset.thumbKey !== key || !target.visible) return;
     if (!url) return showFallback(img, bm);
     img.className = bm.thumbKind === 'favicon' ? 'icon' : 'cover';
     img.src = url;
@@ -89,7 +98,7 @@ export function createCardThumbs({ db, fallbackUrl }) {
     },
     attach(card, img, bm) {
       img.dataset.thumbKey = keyOf(bm);
-      targets.set(card, { img, bm });
+      targets.set(card, { img, bm, visible: false });
       observer.observe(card);
     },
   };
