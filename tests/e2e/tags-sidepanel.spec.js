@@ -162,10 +162,14 @@ test('サイドパネル：今のページを登録・タグ付け・星にで�
   const saved = (await listBookmarks(extPage)).find((x) => x.url === b);
   expect(saved).toMatchObject({ title: 'og ページ', favorite: true });
   expect((await tagsByTitle(extPage))['og ページ']).toEqual(['スパイス', 'テスト'].sort());
-  // 登録したページは一覧の先頭に出て、今のページとして印が付く。
+  await panel.screenshot({ path: join(SCREENSHOT_DIR, 'sidepanel.png') });
+  // 登録したページは『ブックマーク』タブの一覧の先頭に出て、今のページとして印が付く。
+  await panel.locator('#tab-bookmarks').click();
   await expect(panel.locator('.sp-item').first()).toHaveAttribute('aria-current', 'page');
   await expect(panel.locator('.sp-item .sp-title').first()).toHaveText('og ページ');
-  await panel.screenshot({ path: join(SCREENSHOT_DIR, 'sidepanel.png') });
+  await panel.mouse.move(0, 890);
+  await panel.screenshot({ path: join(SCREENSHOT_DIR, 'sidepanel-bookmarks.png') });
+  await panel.locator('#tab-page').click();
 
   // タブを切り替えると、今のページの表示が追従する。
   await sw.evaluate((id) => chrome.tabs.update(id, { active: true }), tabIds[0]);
@@ -185,6 +189,7 @@ test('サイドパネル：検索・フォルダ・タグ・星で絞り込み�
   await seedBookmarks(extPage, sample());
   const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/blank`]);
   const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#tab-bookmarks').click();
   const titles = () => panel.locator('.sp-item .sp-title').allTextContents();
   await expect.poll(titles).toEqual(['タグなし', 'インドの旅', '麻婆豆腐', 'カレーの作り方']);
 
@@ -213,6 +218,58 @@ test('サイドパネル：検索・フォルダ・タグ・星で絞り込み�
   const listPromise = context.waitForEvent('page', (p) => p.url().endsWith('/pages/list.html'));
   await panel.locator('#open-list').click();
   await listPromise;
+});
+
+test('サイドパネル：3 つのタブで表示を分け、最後に開いていたタブから次回を始める', async ({ context, sw, extensionId, extPage, server }) => {
+  await seedBookmarks(extPage, sample());
+  const { windowId } = await openWindowWith(sw, [`${server.origin}/og`]);
+  let panel = await openSidePanel(context, sw, extensionId, windowId);
+  const shown = () => panel.locator('[role="tabpanel"]:visible').evaluateAll((els) => els.map((el) => el.id));
+
+  // 初めて開いたときは『このページ』から。
+  await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(shown).toEqual(['panel-page']);
+  await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'create');
+  // 書きかけの入力は、タブを行き来しても残る。
+  await panel.locator('#title').fill('書きかけの題');
+
+  await panel.locator('#tab-bookmarks').click();
+  await expect.poll(shown).toEqual(['panel-bookmarks']);
+  await expect(panel.locator('#tab-bookmarks')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'false');
+  await expect(panel.locator('.sp-item')).toHaveCount(4);
+
+  // 矢印キーでも移れる。
+  await panel.locator('#tab-bookmarks').press('ArrowRight');
+  await expect.poll(shown).toEqual(['panel-videos']);
+  await expect(panel.locator('#tab-videos')).toBeFocused();
+  await expect(panel.locator('#detected-empty')).toBeVisible();
+  await panel.locator('#tab-videos').press('ArrowRight');
+  await expect.poll(shown).toEqual(['panel-page']);
+  await expect(panel.locator('#title')).toHaveValue('書きかけの題');
+
+  await panel.locator('#tab-bookmarks').click();
+  await panel.close();
+  panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#tab-bookmarks')).toHaveAttribute('aria-selected', 'true');
+  await expect.poll(shown).toEqual(['panel-bookmarks']);
+  await expect(panel.locator('.sp-item')).toHaveCount(4);
+});
+
+test('サイドパネル：ショートカットで登録してパネルを開くと、別のタブを開いていても登録の結果を見せる', async ({ context, sw, extensionId, server }) => {
+  const url = `${server.origin}/og`;
+  const { windowId, tabIds } = await openWindowWith(sw, [url]);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#tab-bookmarks').click();
+  // 本物のパネルは自動操作では開けないので、開くのに成功したことにする（開いているのはテスト用に開いたこのパネル）。
+  await sw.evaluate(() => {
+    chrome.sidePanel.open = () => Promise.resolve();
+  });
+  const result = await sw.evaluate(async (id) => globalThis.pagemark.onCommand('register-page', await chrome.tabs.get(id)), tabIds[0]);
+  expect(result).toMatchObject({ status: 'created', opened: 'sidepanel' });
+  await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('#notice')).toHaveText('登録しました。必要ならフォルダやタイトル、タグを直してください。');
+  await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
 });
 
 test('ツールバーのアイコンは既定でサイドパネルを開閉し、設定でポップアップに戻せる', async ({ context, sw, extensionId }) => {

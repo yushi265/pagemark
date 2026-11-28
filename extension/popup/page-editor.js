@@ -9,7 +9,7 @@ import { sameTagNames, tagChanges } from '../lib/tags.js';
 const $ = (id) => document.getElementById(id);
 
 // popup とサイドパネルで同じ「今のページ」の登録・編集フォームを使う。サイドパネルはタブを切り替えるたびに show() を呼び直す。
-export function createPageEditor({ db, onChange = () => {} }) {
+export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = () => {} }) {
   const state = { tabId: null, page: null, bookmark: null, favorite: false, thumbUrl: null, initial: null, shownTags: [], tagNames: new Map() };
   let seq = 0;
   let deleteArmedUntil = 0;
@@ -151,6 +151,7 @@ export function createPageEditor({ db, onChange = () => {} }) {
     if (mySeq !== seq) return;
     // ショートカット直後に開けなかった場合の知らせが、後で別のページを開いたときに出ないようにする。
     const notice = raw && raw.bookmarkId === page.bookmark?.id && Date.now() - raw.at < 60_000 ? raw : null;
+    if (notice) onRegisterNotice();
     if (notice?.status === 'created') showNotice('登録しました。必要ならフォルダやタイトル、タグを直してください。');
     else if (notice?.status === 'exists' || page.bookmark) showNotice('登録済みのページです。内容を編集できます。');
     await renderForm(mySeq);

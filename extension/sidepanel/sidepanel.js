@@ -31,6 +31,37 @@ const state = {
 let editor;
 let pageVideos;
 
+const TABS = ['page', 'bookmarks', 'videos'];
+const TAB_KEY = 'pagemark.sidepanelTab';
+const tabButtons = new Map(TABS.map((name) => [name, $(`tab-${name}`)]));
+
+function selectTab(name, { focus = false } = {}) {
+  for (const [tab, button] of tabButtons) {
+    const selected = tab === name;
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    $(`panel-${tab}`).hidden = !selected;
+  }
+  if (focus) tabButtons.get(name).focus();
+  localStorage.setItem(TAB_KEY, name);
+}
+
+// 読み込みを待ってから決めると一瞬だけ別のタブが見えるので、保存の早い localStorage から最初に同期で決める。
+selectTab(TABS.includes(localStorage.getItem(TAB_KEY)) ? localStorage.getItem(TAB_KEY) : 'page');
+
+$('tabs').addEventListener('click', (event) => {
+  const name = event.target.closest('[role="tab"]')?.dataset.tab;
+  if (name) selectTab(name);
+});
+$('tabs').addEventListener('keydown', (event) => {
+  const current = TABS.indexOf(event.target.closest('[role="tab"]')?.dataset.tab);
+  if (current < 0) return;
+  const next = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: TABS.length - 1 }[event.key];
+  if (next === undefined) return;
+  event.preventDefault();
+  selectTab(TABS[(next + TABS.length) % TABS.length], { focus: true });
+});
+
 function faviconUrl(pageUrl) {
   const url = new URL(chrome.runtime.getURL('/_favicon/'));
   url.searchParams.set('pageUrl', pageUrl);
@@ -310,12 +341,14 @@ async function boot() {
   state.db = await PagemarkDb.open();
   state.windowId = await resolveWindowId();
   pageVideos = createPageVideos({ db: state.db });
-  editor = createPageEditor({ db: state.db, onChange: () => reloadList() });
+  // ショートカットで登録して開いたパネルが前回のタブのままだと、登録できたのか見えない。
+  editor = createPageEditor({ db: state.db, onChange: () => reloadList(), onRegisterNotice: () => selectTab('page') });
   await Promise.all([reloadList(), showActiveTab()]);
   document.body.dataset.ready = 'true';
 }
 
 boot().catch((e) => {
+  selectTab('page');
   $('notice').hidden = false;
   $('notice').classList.add('error');
   $('notice').textContent = `読み込めませんでした: ${e.message}`;

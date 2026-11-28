@@ -54,13 +54,16 @@ test('AES-128 で暗号化され Referer を確かめる HLS を見つけ、サ�
   expect((await badgeOf(sw, tabIds[0])).title).toContain('動画が 1 本見つかりました');
 
   const panel = await openSidePanel(context, sw, extensionId, windowId);
+  // どのタブを開いていても、保存できる動画があることが『動画』タブの印で分かる。
+  await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('#video-mark')).toHaveText('▶ 1');
+  await panel.locator('#tab-videos').click();
   await expect(panel.locator('#detected .detected-row')).toHaveCount(1);
   await expect(panel.locator('#detected .detected-row')).toContainText('640×360');
   await expect(panel.locator('#video-dest')).toContainText('pagemark-video');
   await panel.locator('#detected button', { hasText: '保存' }).click();
   await expect(panel.locator('#video-notice')).toHaveText('ページを登録して、動画の保存を始めました。');
   await expect(panel.locator('#saved-videos .video-row .video-status')).toContainText('保存済み', { timeout: 60_000 });
-  await panel.locator('#videos').scrollIntoViewIfNeeded();
   await panel.screenshot({ path: join(SCREENSHOT_DIR, 'sidepanel-video.png') });
 
   const [bookmark] = await listBookmarks(extPage);
@@ -99,7 +102,10 @@ test('DRM 付きとライブ配信の HLS は、理由を出して保存させ�
 
   await sw.evaluate((id) => chrome.tabs.update(id, { active: true }), tabIds[0]);
   const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#tab-videos').click();
   await expect(panel.locator('#detected .detected-row')).toHaveText(/著作権保護（DRM）付きの動画は保存できません/);
+  // 保存できない動画だけなら、ツールバーのバッジと同じく ▶ の印は付けない。
+  await expect(panel.locator('#video-mark')).toBeHidden();
   await expect(panel.locator('#detected button')).toHaveCount(0);
   await sw.evaluate((id) => chrome.tabs.update(id, { active: true }), tabIds[1]);
   await expect(panel.locator('#detected .detected-row')).toHaveText(/ライブ配信の保存にはまだ対応していません/);
@@ -126,6 +132,7 @@ test('選んだフォルダへ mp4 の直リンクを保存でき、同じ名前
   const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`]);
   await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => `${m.kind}:${m.status}`), { timeout: 15_000 }).toEqual(['mp4:ok']);
   const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#tab-videos').click();
   await expect(panel.locator('#video-dest')).toContainText('保存先: chosen');
   const fixture = await readFile(new URL('./fixtures/video/clip.mp4', import.meta.url));
   // これから 20 秒の間に保存したときと同じ名前のファイルを、利用者のファイルとして先に置いておく。上書きせず別の名前にすることを確かめる。
@@ -172,6 +179,7 @@ test('保存を中止すると書きかけのファイルを残さず、止ま�
   const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/slow`]);
   await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
   const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#tab-videos').click();
   await panel.locator('#detected button', { hasText: '保存' }).click();
   await expect(panel.locator('#saved-videos progress')).toHaveCount(1, { timeout: 15_000 });
   await panel.locator('#saved-videos button', { hasText: '中止' }).click();
@@ -298,7 +306,12 @@ test('保存先フォルダの許可が切れたら一覧とサイドパネル�
   await expect(list.locator('.card .video-chip')).toHaveText('🎞 許可待ち');
   // 一覧は同じウィンドウのタブとして開くので、パネルが追う動画のタブを前に戻す。
   await sw.evaluate((tabId) => chrome.tabs.update(tabId, { active: true }), tabIds[0]);
+  // 知らせは『動画』タブに移らなくても、どのタブの上にも出る。
+  await expect(panel.locator('#panel-page')).toBeVisible();
   await expect(panel.locator('#video-permission')).toBeVisible();
+  await panel.locator('#tab-bookmarks').click();
+  await expect(panel.locator('#video-permission')).toBeVisible();
+  await panel.locator('#tab-videos').click();
   await expect(panel.locator('#saved-videos .video-status')).toHaveText('保存先フォルダの許可を待っています');
 
   await panel.locator('#video-permission button', { hasText: '許可する' }).click();

@@ -51,7 +51,7 @@ function detectedRow(item) {
   return li;
 }
 
-// サイドパネルの「このページの動画」。見つけた動画の保存と、このページで保存した動画の進み具合を出す。
+// サイドパネルの「動画」タブ。見つけた動画の保存と、このページで保存した動画の進み具合を出す。
 export function createPageVideos({ db }) {
   const state = { tabId: null, page: null, videos: [] };
   let seq = 0;
@@ -63,24 +63,35 @@ export function createPageVideos({ db }) {
     el.hidden = !text;
   }
 
+  function renderMark(media) {
+    const savable = media.filter((m) => m.status !== 'refused').length;
+    const mark = $('video-mark');
+    mark.hidden = savable === 0;
+    mark.textContent = `▶ ${savable}`;
+    $('tab-videos').title = savable > 0 ? `このページで保存できる動画が ${savable} 本あります` : '';
+  }
+
+  // 保存先フォルダの許可切れの知らせはどのタブを開いていても上に出すので、登録できないページでも描く。
   async function render() {
     const mySeq = ++seq;
-    if (state.tabId === null) {
-      $('videos').hidden = true;
-      return;
-    }
-    const [page, folder] = await Promise.all([sendMessage({ type: 'getPageMedia', tabId: state.tabId }), videoFolderState(db)]);
+    const [page, folder] = await Promise.all([
+      state.tabId === null ? { supported: false, media: [] } : sendMessage({ type: 'getPageMedia', tabId: state.tabId }),
+      videoFolderState(db),
+    ]);
     const videos = page.bookmarkId ? await db.listVideosOfBookmark(page.bookmarkId) : [];
     // タブを切り替えた後に、前のタブの読み込みが遅れて終わっても描かない。
     if (mySeq !== seq) return;
     state.page = page;
     state.videos = videos;
-    $('videos').hidden = !page.supported;
-    if (!page.supported) return;
     renderPermissionBanner($('video-permission'), folder, { db, onChange: render });
+    renderMark(page.media);
+    $('video-unsupported').hidden = page.supported;
+    $('video-body').hidden = !page.supported;
+    if (!page.supported) return;
     $('detected').replaceChildren(...page.media.map(detectedRow));
     $('detected-empty').hidden = page.media.length > 0;
     $('saved-videos').replaceChildren(...videos.map((v) => videoRow(v)));
+    $('saved-empty').hidden = videos.length > 0;
     $('video-dest').textContent = `保存先: ${folder.handle ? folder.name : DEFAULT_VIDEO_DIR}（一覧の「設定」で変えられます）`;
   }
 

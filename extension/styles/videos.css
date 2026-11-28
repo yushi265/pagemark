@@ -4,7 +4,6 @@
   font-size: 13px;
 }
 .video-banner button { padding: 3px 10px; font-size: 12px; }
-.videos:not([hidden]) { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; }
 .section-title { font-size: 13px; margin: 0; }
 .detected, .video-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .detected-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 6px; background: var(--bg-sub); font-size: 12px; }

@@ -11,7 +11,15 @@
 </head>
 <body>
   <main id="app">
-    <section class="current" aria-label="今のページ" aria-live="polite">
+    <p id="video-permission" class="video-banner" hidden></p>
+
+    <div id="tabs" class="tabs" role="tablist" aria-label="表示の切り替え">
+      <button type="button" role="tab" id="tab-page" data-tab="page" aria-controls="panel-page" aria-selected="false" tabindex="-1">このページ</button>
+      <button type="button" role="tab" id="tab-bookmarks" data-tab="bookmarks" aria-controls="panel-bookmarks" aria-selected="false" tabindex="-1">ブックマーク</button>
+      <button type="button" role="tab" id="tab-videos" data-tab="videos" aria-controls="panel-videos" aria-selected="false" tabindex="-1">動画<span id="video-mark" class="tab-mark" hidden></span></button>
+    </div>
+
+    <section id="panel-page" class="tab-panel" role="tabpanel" aria-labelledby="tab-page" aria-live="polite" hidden>
       <header class="page">
         <img id="favicon" alt="" width="16" height="16">
         <div class="page-text">
@@ -38,19 +46,9 @@
           <button type="submit" id="submit" class="primary">登録</button>
         </div>
       </form>
-
-      <section id="videos" class="videos" aria-label="このページの動画" hidden>
-        <h2 class="section-title">このページの動画</h2>
-        <p id="video-permission" class="video-banner" hidden></p>
-        <ul id="detected" class="detected"></ul>
-        <p id="detected-empty" class="muted" hidden>動画は見つかっていません。ページで動画を再生すると見つかります。</p>
-        <p id="video-notice" class="notice" hidden></p>
-        <ul id="saved-videos" class="video-list"></ul>
-        <p id="video-dest" class="muted"></p>
-      </section>
     </section>
 
-    <section class="browse" aria-label="ブックマーク">
+    <section id="panel-bookmarks" class="tab-panel" role="tabpanel" aria-labelledby="tab-bookmarks" hidden>
       <input id="sp-search" type="search" placeholder="タイトル・URL・本文・タグを検索" aria-label="検索" autocomplete="off">
       <div class="filters">
         <select id="sp-folder" aria-label="フォルダで絞り込み"></select>
@@ -60,6 +58,20 @@
       <p id="sp-count" class="muted" aria-live="polite"></p>
       <ul id="sp-list" class="sp-list"></ul>
       <button type="button" id="sp-more" hidden>さらに表示</button>
+    </section>
+
+    <section id="panel-videos" class="tab-panel" role="tabpanel" aria-labelledby="tab-videos" hidden>
+      <p id="video-unsupported" class="muted" hidden>このページの動画は保存できません（http/https のページだけ対象です）。</p>
+      <div id="video-body" class="video-body">
+        <h2 class="section-title">このページで見つかった動画</h2>
+        <ul id="detected" class="detected"></ul>
+        <p id="detected-empty" class="muted" hidden>動画は見つかっていません。ページで動画を再生すると見つかります。</p>
+        <p id="video-notice" class="notice" hidden></p>
+        <h2 class="section-title">保存した動画</h2>
+        <ul id="saved-videos" class="video-list"></ul>
+        <p id="saved-empty" class="muted" hidden>このページで保存した動画はまだありません。</p>
+        <p id="video-dest" class="muted"></p>
+      </div>
     </section>
 
     <footer>
