@@ -47,23 +47,33 @@ export class PageChangedError extends Error {
   }
 }
 
-export async function registerTab(db, tab, options = {}) {
-  if (!normalizeUrl(tab.url)) throw new ValidationError('http(s) のページだけ登録できます');
-  const existing = await db.findBookmarkByUrl(tab.url);
-  if (existing) return { status: 'exists', bookmark: existing };
-
+// 登録とあとで見るで同じ順（動画のサムネ → og:image → 画面 → アイコン）に取る。screenshot は、
+// タブが表示中でなく画面を撮れなかったかどうかを呼び出し元が見分けるために返す。
+export async function capturePage(tab) {
   const info = await extract(tab.id);
   if (info && normalizeUrl(info.url) !== normalizeUrl(tab.url)) throw new PageChangedError();
   // 動画フレームの切り抜きと同じ瞬間の画面が要るので、候補の取得に時間を使う前に撮っておく。
   const screenshot = await captureScreenshot(tab);
-  const plan = planThumbnail(info ?? {});
-  const thumb = await acquireThumbnail(plan, {
+  const thumb = await acquireThumbnail(planThumbnail(info ?? {}), {
     screenshot,
     viewport: info?.viewport,
     faviconUrl: faviconUrlFor(tab.url),
     pageUrl: tab.url,
   });
+  return {
+    info,
+    screenshot: Boolean(screenshot),
+    thumb: thumb.blob ? { blob: thumb.blob, kind: thumb.kind, width: thumb.width, height: thumb.height } : null,
+    attempts: thumb.attempts,
+  };
+}
 
+export async function registerTab(db, tab, options = {}) {
+  if (!normalizeUrl(tab.url)) throw new ValidationError('http(s) のページだけ登録できます');
+  const existing = await db.findBookmarkByUrl(tab.url);
+  if (existing) return { status: 'exists', bookmark: existing };
+
+  const { info, thumb, attempts } = await capturePage(tab);
   const text = truncateUtf8(info?.text ?? '', MAX_TEXT_BYTES);
   try {
     const bookmark = await db.addBookmark(
@@ -75,16 +85,29 @@ export async function registerTab(db, tab, options = {}) {
         favorite: options.favorite ?? false,
         tags: options.tags ?? [],
       },
-      {
-        text,
-        thumb: thumb.blob
-          ? { blob: thumb.blob, kind: thumb.kind, width: thumb.width, height: thumb.height }
-          : null,
-      },
+      { text, thumb },
     );
-    return { status: 'created', bookmark, thumbAttempts: thumb.attempts };
+    return { status: 'created', bookmark, thumbAttempts: attempts };
   } catch (e) {
     if (e instanceof DuplicateBookmarkError) return { status: 'exists', bookmark: e.existing };
     throw e;
   }
+}
+
+export async function addTabToLater(db, tab) {
+  if (!normalizeUrl(tab.url)) throw new ValidationError('http(s) のページだけ追加できます');
+  const existing = await db.findLaterByUrl(tab.url);
+  if (existing) return { status: 'exists', item: existing };
+  const { info, thumb } = await capturePage(tab);
+  return db.addLater({ url: tab.url, title: info?.title ?? tab.title, siteName: info?.siteName }, { thumb });
+}
+
+// リンクから足した項目は開いていないので、画像は後でそのページを開いたときに埋める。撮れる画面がないうちに
+// アイコンで埋めてしまうと、本来の画像を二度と取りに行かないので、そのときは次に表示されるまで待つ。
+export async function fillLaterFromTab(db, tab) {
+  const item = await db.findLaterByUrl(tab.url);
+  if (!item?.needsThumb) return null;
+  const { info, thumb, screenshot } = await capturePage(tab);
+  if (!screenshot && (!thumb || thumb.kind === 'favicon')) return null;
+  return db.fillLater(item.id, item.url, { thumb, title: info?.title ?? tab.title, siteName: info?.siteName });
 }

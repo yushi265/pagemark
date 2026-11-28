@@ -34,7 +34,7 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     $('export').disabled = true;
     setStatus('書き出し中…');
     try {
-      const { blob, count } = await exportData(db, { settings: await loadSettings(), dismissed: await loadDismissed() });
+      const { blob, count, laterCount } = await exportData(db, { settings: await loadSettings(), dismissed: await loadDismissed() });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -43,7 +43,7 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
-      setStatus(`${count.toLocaleString()} 件を書き出しました`);
+      setStatus(`${count.toLocaleString()} 件を書き出しました${laterCount ? `（あとで見る ${laterCount.toLocaleString()} 件も）` : ''}`);
     } catch (e) {
       setStatus(`書き出せませんでした: ${e.message}`);
     } finally {
@@ -157,16 +157,19 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       setStatus('ファイルを確認中…');
       const parsed = parseExport(await file.text());
       const dismissedCount = parsed.dismissed ? Object.keys(parsed.dismissed).length : 0;
+      const laterCount = parsed.later?.length ?? 0;
       const summary = `「${file.name}」: フォルダ ${parsed.folders.length} 個、ブックマーク ${parsed.entries.length} 件${
-        dismissedCount ? `、×のページ ${dismissedCount} 件` : ''
-      }${parsed.invalid.length ? `（読めない ${parsed.invalid.length} 件は飛ばします）` : ''}`;
+        laterCount ? `、あとで見る ${laterCount} 件` : ''
+      }${dismissedCount ? `、×のページ ${dismissedCount} 件` : ''}${parsed.invalid.length ? `（読めない ${parsed.invalid.length} 件は飛ばします）` : ''}`;
       const mode = await chooseImportMode(summary);
       if (!mode) {
         setStatus('読み込みをやめました');
         return;
       }
       if (mode === 'replace') {
-        const ok = await confirmDialog('今のデータを置き換える', '今あるフォルダとブックマークをすべて消して、ファイルの内容に置き換えます。元に戻せません。', '置き換える');
+        // あとで見るを持たない前のファイルでは、手元のあとで見るは消さない。
+        const what = parsed.later ? 'フォルダとブックマーク、あとで見る' : 'フォルダとブックマーク';
+        const ok = await confirmDialog('今のデータを置き換える', `今ある${what}をすべて消して、ファイルの内容に置き換えます。元に戻せません。`, '置き換える');
         if (!ok) {
           setStatus('読み込みをやめました');
           return;
@@ -181,6 +184,7 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       if (result.videos > 0) chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
       const notes = [];
       if (result.videos) notes.push(`動画の記録 ${result.videos} 件も戻しました`);
+      if (result.later) notes.push(`あとで見る ${result.later} 件も戻しました`);
       if (result.skipped.length) notes.push(`登録済みの ${result.skipped.length} 件は飛ばしました`);
       if (result.invalid.length) notes.push(`読めない ${result.invalid.length} 件は飛ばしました`);
       setStatus(`${result.added.toLocaleString()} 件を読み込みました${notes.length ? `（${notes.join('、')}）` : ''}`);

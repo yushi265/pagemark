@@ -220,7 +220,7 @@ test('サイドパネル：検索・フォルダ・タグ・星で絞り込み�
   await listPromise;
 });
 
-test('サイドパネル：3 つのタブで表示を分け、最後に開いていたタブから次回を始める', async ({ context, sw, extensionId, extPage, server }) => {
+test('サイドパネル：4 つのタブで表示を分け、最後に開いていたタブから次回を始める', async ({ context, sw, extensionId, extPage, server }) => {
   await seedBookmarks(extPage, sample());
   const { windowId } = await openWindowWith(sw, [`${server.origin}/og`]);
   let panel = await openSidePanel(context, sw, extensionId, windowId);
@@ -245,6 +245,9 @@ test('サイドパネル：3 つのタブで表示を分け、最後に開いて
   await expect(panel.locator('#tab-videos')).toBeFocused();
   await expect(panel.locator('#detected-empty')).toBeVisible();
   await panel.locator('#tab-videos').press('ArrowRight');
+  await expect.poll(shown).toEqual(['panel-later']);
+  await expect(panel.locator('#later-count')).toHaveText('あとで見るページはありません');
+  await panel.locator('#tab-later').press('ArrowRight');
   await expect.poll(shown).toEqual(['panel-page']);
   await expect(panel.locator('#title')).toHaveValue('書きかけの題');
 
