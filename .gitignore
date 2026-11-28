@@ -3,3 +3,5 @@ test-results/
 playwright-report/
 .e2e-profile/
 *.pem
+.env
+.env.*

@@ -11,6 +11,12 @@ Brave（Windows）用の自分専用ブックマーク拡張（Manifest V3）。
 
 ビルドは要りません。`extension/` フォルダをそのまま読み込みます。
 
+## このリポジトリについて
+
+- 自分用に作った試作です。サポートや更新の約束はしません（Issue や Pull Request に応えられないことがあります）。
+- YouTube と DRM 付きの動画には対応しません（見つけても保存を断ります）。
+- 動画を保存する前に、その動画の著作権と配信元の利用規約で保存が許されているかを、利用者自身が確かめてください。保存した動画の扱いの責任は利用者にあります。
+
 ## Brave（Windows）への読み込み
 
 1. このリポジトリを手元に置く（zip で落とすか `git clone`）。
@@ -142,6 +148,13 @@ HEAD で確かめ、失敗したら GET でもう一度確かめます。Cookie 
 - ショートカットで登録したあと popup を開くには `chrome.action.openPopup()`（Chromium 127 以降）を使います。ウィンドウが前面にないなどで開けないとき、既存ページの編集は一覧ページで開きます。
 - タグ欄の候補から既存のタグを選んだあと、保存する前に一覧など別の画面でそのタグの名前を変えると、保存したときに旧名のタグが新しく作られて付きます。
 - 同じウィンドウのアクティブでないタブを別のウィンドウへ移すと、サイドパネルに書きかけていた未保存の入力が消えます（保存済みのデータは消えません）。
+
+## 同梱しているライブラリ
+
+| ライブラリ | ファイル | ライセンス |
+| --- | --- | --- |
+| [idb](https://github.com/jakearchibald/idb) | `extension/vendor/idb.js` | ISC（`extension/vendor/idb.LICENSE`） |
+| [Mediabunny](https://github.com/Vanilagy/mediabunny) 1.66.0 | `extension/vendor/mediabunny.js` | MPL-2.0（`extension/vendor/mediabunny.LICENSE`） |
 
 ## 開発
 
