@@ -123,6 +123,22 @@ describe('動画の記録の書き出し・読み込み', () => {
     expect(await dst.listVideosOfBookmark(s.page.id)).toEqual(restored(s));
   });
 
+  it('前に読み込んだ記録は、新しいファイルの置き換えで新しい状態になる', async () => {
+    const s = await seedVideos(src);
+    await importData(dst, parseExport(await exported(src)), 'replace');
+    await src.idb.put('videos', { ...s.running, status: 'done', progress: 1, dest: { type: 'folder', folder: 'chosen' } });
+    await importData(dst, parseExport(await exported(src)), 'replace');
+    expect(await dst.getVideo(s.running.id)).toMatchObject({ status: 'done', dest: { type: 'folder', folder: 'chosen' }, error: null });
+  });
+
+  it('拡張が付けた長い保存名も、読み込みで切り詰めない', async () => {
+    const page = await src.addBookmark({ url: PAGE, title: 'T' });
+    const filename = `${'a'.repeat(60)}-${'長'.repeat(80)}-20261128-085143.mp4`;
+    await addVideo(src, page, { filename, status: 'done', dest: { type: 'folder', folder: 'chosen' } });
+    await importData(dst, parseExport(await exported(src)), 'replace');
+    expect((await dst.listVideos())[0].filename).toBe(filename);
+  });
+
   it('定期バックアップのファイルにも動画の記録が入り、そこから戻せる', async () => {
     const s = await seedVideos(src);
     const saved = [];

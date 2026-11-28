@@ -115,7 +115,8 @@ function parseDest(d) {
 function parseVideo(v) {
   const sourceUrl = httpUrl(v?.sourceUrl);
   const pageUrl = httpUrl(v?.pageUrl);
-  const filename = sanitizeFileName(v?.filename);
+  // 拡張が付けた保存名はホスト名・タイトル・日時をつなぐので、既定の上限で切ると日時と拡張子を失う。
+  const filename = sanitizeFileName(v?.filename, 255);
   if (typeof v?.id !== 'string' || !/^[\w-]{1,64}$/.test(v.id) || !sourceUrl || !pageUrl || !VIDEO_KINDS.includes(v.kind) || !filename) return null;
   if (typeof v.status !== 'string' || !Object.hasOwn(TRANSITIONS, v.status)) return null;
   const interrupted = isActive(v);

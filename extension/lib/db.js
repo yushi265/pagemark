@@ -626,7 +626,7 @@ export class PagemarkDb {
 
   // 件数が多くてもチャンクに分けないのは、replace の途中で失敗したときに元のデータを失わないため。
   // entries の tags は名前で受け取り、同じ名前の既存タグがあればそれを使う（追加の読み込みでタグが二重にならない）。
-  // 動画の記録は同じ ID が手元にあれば手元を残す（保存の途中の記録を、ファイルの古い状態で上書きしない）。
+  // 動画の記録は、この端末で保存した同じ ID の記録が手元にあれば手元を残す（保存の途中の記録を、ファイルの古い状態で上書きしない）。
   async importRecords({ folders, tags = [], entries, videoFolder = null }, mode) {
     for (const f of folders) {
       if (typeof f?.id !== 'string' || typeof f.name !== 'string') throw new ValidationError('フォルダのデータが壊れています');
@@ -671,7 +671,8 @@ export class PagemarkDb {
         }
         for (const video of entry.videos ?? []) {
           const mine = await videoStore.get(video.id);
-          if (!mine) {
+          // 前に読み込んだだけの記録はこの端末で保存したものではないので、ファイルの新しい状態で置き換える。
+          if (!mine || (mine.restored && mode === 'replace')) {
             await videoStore.put({ ...video, bookmarkId: owner.id, pageKey: owner.key });
             videos += 1;
           } else if (mine.pageKey === owner.key && mine.bookmarkId !== owner.id) {
