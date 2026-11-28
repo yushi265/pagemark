@@ -90,9 +90,11 @@ describe('バッジ', () => {
 
   it('×が無ければ、訪問表示（前回からの間隔の色）と動画の表示に任せる', () => {
     const plain = badgeFor({ supported: true, visits, bookmark: null, media: [], dismissed: null }, { now: Date.now() });
-    expect(plain.text).toBe('3');
+    expect(plain.text).toBe('4');
     expect(plain.colors.background).not.toBe('#6b7280');
-    expect(badgeFor({ supported: true, visits, bookmark: null, media: [{ status: 'ready' }], dismissed: null }).colors.background).toBe('#6d28d9');
+    const video = badgeFor({ supported: true, visits, bookmark: null, media: [{ status: 'ready' }], dismissed: null }, { now: Date.now() });
+    expect(video.text).toBe('▶4');
+    expect(video.colors.background).toBe(plain.colors.background);
   });
 });
 

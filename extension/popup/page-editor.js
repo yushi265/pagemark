@@ -1,7 +1,7 @@
 import { flattenTree } from '../lib/folder-tree.js';
 import { hostnameOf } from '../lib/url.js';
 import { formatDate, formatDateTime } from '../lib/badge.js';
-import { describeVisitGap } from '../lib/visit-gap.js';
+import { describeVisitGap, visitOrdinal } from '../lib/visit-gap.js';
 import { linkStatusLabel } from '../lib/link-status.js';
 import { sendMessage, notifyDataChanged } from '../lib/messaging.js';
 import { TagInput } from '../lib/tag-input.js';
@@ -46,7 +46,7 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     const lines = [gap];
     if (visits.count > 0) {
       const detail = (text) => Object.assign(document.createElement('div'), { className: 'visit-detail', textContent: text });
-      lines.push(detail(`前に ${visits.count} 回見ています（前回 ${formatDateTime(visits.lastVisitTime)}）`));
+      lines.push(detail(`今回で ${visitOrdinal(visits)} 回目（前回 ${formatDateTime(visits.lastVisitTime)}）`));
       lines.push(detail(`最初に見た日 ${formatDate(visits.firstVisitTime)}`));
     }
     el.replaceChildren(...lines);
