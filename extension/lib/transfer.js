@@ -1,4 +1,4 @@
-import { buildBookmarkRecord, ValidationError } from './db.js';
+import { buildBookmarkRecord, buildLaterRecord, ValidationError } from './db.js';
 import { truncateUtf8, MAX_TEXT_BYTES } from './search-index.js';
 import { sanitizeSettings } from './settings.js';
 import { cleanTagName, uniqueTagNames } from './tags.js';
@@ -9,7 +9,7 @@ import { parseDismissed, dismissedEntries } from './dismissed.js';
 export const EXPORT_FORMAT = 'pagemark';
 export const EXPORT_VERSION = 3;
 // 版 1 はタグが、版 2 は動画の記録が無いだけなので、そのまま読める。
-// ×の一覧（dismissed）は版を上げずに足した。版を上げると、×を知らない前の pagemark が新しいファイルを読めなくなる。
+// ×の一覧（dismissed）とあとで見る（later）は版を上げずに足した。版を上げると、知らない前の pagemark が新しいファイルを読めなくなる。
 const READABLE_VERSIONS = [1, 2, 3];
 const VIDEO_KINDS = ['hls', 'mp4'];
 
@@ -26,6 +26,20 @@ function base64ToBlob(data, type) {
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
   return new Blob([bytes], { type });
+}
+
+async function thumbToJson(thumb, kind) {
+  return thumb?.blob ? { kind, type: thumb.blob.type, width: thumb.width, height: thumb.height, data: await blobToBase64(thumb.blob) } : null;
+}
+
+// 画像が読めない項目も、画像なしとして残す（項目ごと捨てると、ページの記録まで失う）。
+function thumbFromJson(t, kind) {
+  if (!kind || typeof t?.data !== 'string') return null;
+  try {
+    return { blob: base64ToBlob(t.data, str(t.type) || 'image/webp'), kind, width: num(t.width, null), height: num(t.height, null) };
+  } catch {
+    return null;
+  }
 }
 
 // 数千件・サムネイル込みを 1 つの文字列や文字列の配列で持つとメモリを圧迫するため、件ごとに Blob にして連ねる（大きな Blob はブラウザがディスクへ逃がせる）。
@@ -49,9 +63,7 @@ export async function exportData(db, { now = Date.now(), settings = null, dismis
       ...rest,
       tags: tagIds.map((id) => tagNames.get(id)).filter(Boolean),
       text,
-      thumbnail: thumb?.blob
-        ? { kind: thumb.kind, type: thumb.blob.type, width: thumb.width, height: thumb.height, data: await blobToBase64(thumb.blob) }
-        : null,
+      thumbnail: await thumbToJson(thumb, thumb?.kind),
       linkCheck: link ? { ...link, id: undefined } : null,
       // 動画のファイルは入れない。ダウンロードの ID はこのブラウザの履歴でしか意味を持たず、
       // ダウンロード先の絶対パスは利用者名などを含むうえ、戻した画面では使わない。
@@ -63,8 +75,16 @@ export async function exportData(db, { now = Date.now(), settings = null, dismis
     parts.push(new Blob([`${count > 0 ? ',' : ''}${JSON.stringify(item)}`]));
     count += 1;
   }
+  parts.push('],"later":[');
+  let laterCount = 0;
+  for await (const { record, thumb } of db.iterateLaterEntries()) {
+    const { id, key, thumbKind, ...rest } = record;
+    const item = { id, ...rest, thumbnail: await thumbToJson(thumb, thumbKind) };
+    parts.push(new Blob([`${laterCount > 0 ? ',' : ''}${JSON.stringify(item)}`]));
+    laterCount += 1;
+  }
   parts.push(']}');
-  return { blob: new Blob(parts, { type: 'application/json' }), count };
+  return { blob: new Blob(parts, { type: 'application/json' }), count, laterCount };
 }
 
 function str(v) {
@@ -168,6 +188,7 @@ export function parseExport(json) {
   if (!Array.isArray(data.folders) || !Array.isArray(data.bookmarks)) throw new ValidationError('ファイルの中身が壊れています');
   if (data.tags !== undefined && !Array.isArray(data.tags)) throw new ValidationError('ファイルの中身が壊れています');
   if (data.dismissed !== undefined && !Array.isArray(data.dismissed)) throw new ValidationError('ファイルの中身が壊れています');
+  if (data.later !== undefined && !Array.isArray(data.later)) throw new ValidationError('ファイルの中身が壊れています');
   const tags = [];
   for (const t of data.tags ?? []) {
     const name = cleanTagName(typeof t?.name === 'string' ? t.name : '');
@@ -208,21 +229,8 @@ export function parseExport(json) {
       continue;
     }
     bookmarkIds.add(record.id);
-    let thumb = null;
-    if (b.thumbnail && typeof b.thumbnail.data === 'string') {
-      try {
-        thumb = {
-          blob: base64ToBlob(b.thumbnail.data, str(b.thumbnail.type) || 'image/webp'),
-          kind: record.thumbKind,
-          width: num(b.thumbnail.width, null),
-          height: num(b.thumbnail.height, null),
-        };
-      } catch {
-        record.thumbKind = null;
-      }
-    } else {
-      record.thumbKind = null;
-    }
+    const thumb = thumbFromJson(b.thumbnail, record.thumbKind);
+    if (!thumb) record.thumbKind = null;
     const lc = b.linkCheck;
     const link = lc && typeof lc.state === 'string' && Number.isFinite(lc.checkedAt) && Math.abs(lc.checkedAt) <= MAX_TIME
       ? { state: lc.state, status: num(lc.status, null), location: typeof lc.location === 'string' ? lc.location : null, method: str(lc.method), checkedAt: lc.checkedAt }
@@ -234,17 +242,49 @@ export function parseExport(json) {
   const videoFolder = typeof data.videoFolder?.name === 'string' && data.videoFolder.name.trim() ? { name: data.videoFolder.name } : null;
   // ×の一覧を持たない前のファイルは null にして、読み込みで手元の×に触れない（置き換えでも空にしない）。
   const dismissed = data.dismissed ? parseDismissed(data.dismissed) : null;
-  return { folders, tags, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null, videoFolder, dismissed };
+  // あとで見るを持たない前のファイルも null にして、読み込みで手元のあとで見るに触れない。
+  const later = data.later ? parseLater(data.later, invalid) : null;
+  return { folders, tags, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null, videoFolder, dismissed, later };
+}
+
+function parseLater(items, invalid) {
+  const ids = new Set();
+  const later = [];
+  for (const l of items) {
+    let record;
+    try {
+      record = buildLaterRecord({
+        id: typeof l?.id === 'string' && l.id !== '' && !ids.has(l.id) ? l.id : crypto.randomUUID(),
+        url: str(l?.url),
+        title: str(l?.title),
+        siteName: str(l?.siteName),
+        needsThumb: l?.needsThumb === true,
+        createdAt: time(l?.createdAt, Date.now()),
+        updatedAt: time(l?.updatedAt, Date.now()),
+      }, { thumbKind: l?.thumbnail ? str(l.thumbnail.kind) || null : null });
+    } catch {
+      invalid.push(str(l?.url) || '(URL なし)');
+      continue;
+    }
+    ids.add(record.id);
+    const thumb = thumbFromJson(l.thumbnail, record.thumbKind);
+    // 画像を失った項目は、次にそのページを開いたときに取り直す。
+    if (!thumb) Object.assign(record, { thumbKind: null, needsThumb: true });
+    later.push({ record, thumb });
+  }
+  return later;
 }
 
 export async function importData(db, parsed, mode) {
   if (mode !== 'add' && mode !== 'replace') throw new ValidationError('読み込み方法が不正です');
   const { folders, tags = [], videoFolder = null } = parsed;
-  let { entries } = parsed;
+  let { entries, later = null } = parsed;
   if (mode === 'add') {
     // 既存と同じ ID のブックマークを上書きしないよう、追加では新しい ID を振る。
-    entries = entries.map((e) => ({ ...e, record: { ...e.record, id: crypto.randomUUID() } }));
+    const reId = (e) => ({ ...e, record: { ...e.record, id: crypto.randomUUID() } });
+    entries = entries.map(reId);
+    later = later?.map(reId) ?? null;
   }
-  const result = await db.importRecords({ folders, tags, entries, videoFolder }, mode);
+  const result = await db.importRecords({ folders, tags, entries, videoFolder, later }, mode);
   return { ...result, invalid: parsed.invalid ?? [] };
 }

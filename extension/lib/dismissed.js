@@ -40,6 +40,13 @@ export function toggleDismissed(list, { url, title }, now = Date.now()) {
   return { list: next, entry: next[key] };
 }
 
+// あとで見るのカードの×は付けるだけにする。切り替えにすると、別の画面で先に×を付けていたページから外してしまう。
+export function addDismissed(list, { url, title }, now = Date.now()) {
+  const key = normalizeUrl(url);
+  if (!key || list[key]) return list;
+  return { ...list, [key]: { url, title: String(title ?? '').trim() || url, at: now } };
+}
+
 export function removeDismissed(list, key) {
   if (!list[key]) return list;
   const next = { ...list };
