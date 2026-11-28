@@ -56,6 +56,8 @@ function getDb() {
 // Service Worker は止まって再起動されるため、タブごとの読み込み開始時刻はメモリではなく session ストレージに置く。
 const loadKey = (tabId) => `load:${tabId}`;
 const noticeKey = (tabId) => `notice:${tabId}`;
+const PRIOR_PREFIX = 'prior:';
+const priorKey = (tabId) => `${PRIOR_PREFIX}${tabId}`;
 
 // リロードやクエリだけの変更で読み込み時刻を更新すると、直前の閲覧が「前回の訪問」に数えられてしまう。
 // ただしソース表示は view-source: を外した URL で確定するので、同じページかどうかだけで続きとみなすと、ソース表示から
@@ -140,9 +142,17 @@ export async function getPageState(tabId, { reuseVisits = false } = {}) {
   const visitsPromise =
     reuseVisits && cached?.key === key
       ? Promise.resolve(cached.visits)
-      : chrome.storage.session.get(loadKey(tabId)).then((stored) => {
+      : chrome.storage.session.get([loadKey(tabId), priorKey(tabId)]).then(async (stored) => {
           const load = stored[loadKey(tabId)];
-          return getPriorVisits(chrome.history, tab.url, load?.key === key ? load.at : undefined, visitLog);
+          const at = load?.key === key ? load.at : undefined;
+          // 取り込みは毎回進めるが、同じ読み込みの「前回まで」は最初に求めたものを使う。履歴が消された後や、後から同じページを
+          // 何度も開かれた後に求め直すと、記録だけでは今回以降の訪問を差し引ききれず、今回までを前回と数えてしまう。
+          const visits = await getPriorVisits(chrome.history, tab.url, at, visitLog);
+          if (at === undefined) return visits;
+          const kept = stored[priorKey(tabId)];
+          if (kept?.key === key && kept.at === at) return kept.visits;
+          await chrome.storage.session.set({ [priorKey(tabId)]: { key, at, visits } });
+          return visits;
         });
   const [visits, bookmark, media, dismissed] = await Promise.all([
     visitsPromise,
@@ -459,6 +469,8 @@ async function handleMessage(message) {
       });
     case 'clearVisitLog': {
       const removed = await visitLog.clear();
+      const kept = Object.keys(await chrome.storage.session.get(null)).filter((k) => k.startsWith(PRIOR_PREFIX));
+      await chrome.storage.session.remove(kept);
       visitsCache.clear();
       await refreshAllTabs();
       return { removed };
@@ -537,15 +549,17 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   refreshSeq.delete(tabId);
   visitsCache.delete(tabId);
   videos.forgetTab(tabId);
-  chrome.storage.session.remove([loadKey(tabId), noticeKey(tabId)]);
+  chrome.storage.session.remove([loadKey(tabId), noticeKey(tabId), priorKey(tabId)]);
 });
 
 // プリレンダーなどでタブが差し替わると新しい ID には読み込み時刻もバッジもないため、引き継いで描き直す。
 chrome.tabs.onReplaced.addListener(async (addedTabId, removedTabId) => {
-  const stored = await chrome.storage.session.get(loadKey(removedTabId));
+  const stored = await chrome.storage.session.get([loadKey(removedTabId), priorKey(removedTabId)]);
   const load = stored[loadKey(removedTabId)];
+  const prior = stored[priorKey(removedTabId)];
   if (load) await chrome.storage.session.set({ [loadKey(addedTabId)]: load });
-  await chrome.storage.session.remove([loadKey(removedTabId), noticeKey(removedTabId)]);
+  if (prior) await chrome.storage.session.set({ [priorKey(addedTabId)]: prior });
+  await chrome.storage.session.remove([loadKey(removedTabId), noticeKey(removedTabId), priorKey(removedTabId)]);
   refreshSeq.delete(removedTabId);
   visitsCache.delete(removedTabId);
   await refreshTab(addedTabId);

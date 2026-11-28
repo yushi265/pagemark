@@ -276,6 +276,27 @@ test.describe('訪問済みバッジ', () => {
     expect(await badge()).toBe('');
   });
 
+  test('開いたままのタブは、ブラウザの履歴が消されたり同じページを何度も開かれたりしても、今回までを前回と数えない', async ({ context, sw, server }) => {
+    const url = `${server.origin}/article/visit-log-open`;
+    const page = await openTarget(context, url);
+    await page.goto(`${server.origin}/blank`);
+    await page.goto(url);
+    const tabId = await tabIdOf(sw, url);
+    const count = () => sw.evaluate(async (id) => (await globalThis.pagemark.getPageState(id)).visits.count, tabId);
+    await expect.poll(count).toBe(1);
+
+    for (let i = 0; i < 7; i++) {
+      const other = await openTarget(context, url);
+      await page.waitForTimeout(50);
+      await other.close();
+    }
+    await sw.evaluate(() => chrome.history.deleteAll());
+    expect(await count()).toBe(1);
+    await page.reload();
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
+    expect(await count()).toBe(1);
+  });
+
   test('リロードやクエリだけの変更は今開いている分の続きとして数えない', async ({ context, sw, server }) => {
     const url = `${server.origin}/article/reload`;
     const page = await openTarget(context, url);

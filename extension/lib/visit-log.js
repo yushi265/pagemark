@@ -34,8 +34,9 @@ export function priorVisits(record, times, cutoff) {
       lastVisitTime: fresh.length > 0 ? fresh[fresh.length - 1] : r.recent[r.recent.length - 1] ?? r.first,
     };
   }
-  // 別のタブが後から開いた分まで取り込み済みなので、今回以降に取り込んだ分を差し引く。
-  // それらは最近の訪問なので、履歴か直近の時刻のどちらかに必ず残っている。
+  // 別のタブが後から開いた分まで取り込み済みなので、今回以降に取り込んだ分を差し引く。それらは最近の訪問なので普通は履歴に
+  // 残っているが、履歴が消されると直近の時刻の分しか分からない。開いたままのタブは最初に求めた値を使い回すので（background.js）、
+  // ここに来るのはタブを開いてから最初に求めるまでの間に別のタブが取り込んだときだけになる。
   const known = [...new Set([...r.recent, ...times])].sort((a, b) => a - b);
   const later = known.filter((t) => t >= at && t < r.through).length;
   const count = r.count - later;
