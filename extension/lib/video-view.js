@@ -172,12 +172,12 @@ export async function runVideoAction(action, video, { db }) {
   }
 }
 
-// 保存先に選んだフォルダと、今その書き込みが許されているか。
+// 保存先に選んだフォルダと、今その書き込みが許されているか、その許可を待って止まっている保存の数。
 export async function videoFolderState(db) {
   const handle = await db.getVideoFolder();
   if (!handle) {
     const hint = await db.getVideoFolderHint();
-    return hint ? { handle: null, name: hint.name, permission: 'missing' } : { handle: null, name: DEFAULT_VIDEO_DIR, permission: 'granted' };
+    return hint ? { handle: null, name: hint.name, permission: 'missing', waiting: 0 } : { handle: null, name: DEFAULT_VIDEO_DIR, permission: 'granted', waiting: 0 };
   }
   let permission;
   try {
@@ -185,7 +185,8 @@ export async function videoFolderState(db) {
   } catch {
     permission = 'denied';
   }
-  return { handle, name: handle.name, permission };
+  const waiting = (await db.listVideos()).filter((v) => v.status === 'waiting' && v.error?.reason === 'permission').length;
+  return { handle, name: handle.name, permission, waiting };
 }
 
 // 許可の確認ダイアログは、クリックなどの操作から数秒の間しか出せない。保存を Service Worker に頼んだ後では出せないので、その前に呼ぶ。
@@ -196,7 +197,13 @@ export async function ensureFolderPermission(db) {
   return (await handle.requestPermission({ mode: 'readwrite' })) === 'granted';
 }
 
+// Brave は既定で File System Access API を切っており、フォルダを選ぶ関数そのものが無い。
+export function canChooseFolder() {
+  return typeof window.showDirectoryPicker === 'function';
+}
+
 export async function chooseVideoFolder(db) {
+  if (!canChooseFolder()) throw new Error('このブラウザではフォルダを選べません');
   const handle = await window.showDirectoryPicker({ id: 'pagemark-video', mode: 'readwrite', startIn: 'downloads' });
   await db.setVideoFolder(handle);
   return handle;
@@ -222,39 +229,39 @@ function bannerButton(label, cls, onClick, onChange) {
   return b;
 }
 
-// 選んだフォルダの許可が切れているとき・復元したデータのフォルダを選び直すときに出す知らせ。
-// ボタン 1 つで許可を出し直し（選び直し）、待っていた保存を続ける。
+// 許可を待って止まっている保存があるとき・復元したデータのフォルダを選び直すときに出す知らせ。
+// Chrome は画面を閉じるたびに許可を「確認する」に戻すが、保存ボタンを押せばその場で確かめるので、許可が無いだけでは出さない。
 export function renderPermissionBanner(el, state, { db, onChange }) {
   el.replaceChildren();
-  el.hidden = state.permission === 'granted';
+  const missing = state.permission === 'missing';
+  el.hidden = !missing && (state.permission === 'granted' || state.waiting === 0);
   if (el.hidden) return;
-  if (state.permission === 'missing') {
-    const text = document.createElement('span');
+  const resume = () => sendMessage({ type: 'resumeVideos' });
+  const choose = (label, cls) =>
+    bannerButton(label, cls, async () => {
+      await chooseVideoFolder(db);
+      await resume();
+    }, onChange);
+  const text = document.createElement('span');
+  if (missing) {
+    if (!canChooseFolder()) {
+      text.textContent = `復元したデータでは動画の保存先がフォルダ「${state.name}」でした。このブラウザではフォルダを選べないので、${DEFAULT_VIDEO_DIR} に保存します。`;
+      el.append(text, bannerButton('閉じる', '', () => db.dismissVideoFolderHint(), onChange));
+      return;
+    }
     text.textContent = `復元したデータでは動画の保存先がフォルダ「${state.name}」でした。このブラウザでもう一度選んでください（選ぶまでは ${DEFAULT_VIDEO_DIR} に保存します）。`;
-    const resume = () => sendMessage({ type: 'resumeVideos' });
-    el.append(
-      text,
-      bannerButton('フォルダを選ぶ', 'primary', async () => {
-        await chooseVideoFolder(db);
-        await resume();
-      }, onChange),
-      bannerButton(`${DEFAULT_VIDEO_DIR} のままにする`, '', () => db.dismissVideoFolderHint(), onChange),
-    );
+    el.append(text, choose('フォルダを選ぶ', 'primary'), bannerButton(`${DEFAULT_VIDEO_DIR} のままにする`, '', () => db.dismissVideoFolderHint(), onChange));
     return;
   }
-  const text = document.createElement('span');
-  text.textContent = `動画の保存先フォルダ「${state.name}」への書き込みの許可が切れています。`;
-  const grant = document.createElement('button');
-  grant.type = 'button';
-  grant.className = 'primary';
-  grant.textContent = '許可する';
-  grant.addEventListener('click', async () => {
-    try {
-      if ((await state.handle.requestPermission({ mode: 'readwrite' })) !== 'granted') return;
-      await sendMessage({ type: 'resumeVideos' });
-    } finally {
-      await onChange();
-    }
-  });
+  // 'denied' のときや、確認ダイアログを出せない画面（Chrome 142 以前のサイドパネル）では『許可する』が効かないので、選び直す道も残す。
+  text.textContent = `保存先フォルダ「${state.name}」への書き込みの許可を待っている動画が ${state.waiting} 本あります。${
+    canChooseFolder()
+      ? '許可できないときは、フォルダを選び直してください。'
+      : 'このブラウザではフォルダを選び直せないので、許可できないときは一覧の「設定」で保存先をダウンロードフォルダに戻してください。'
+  }`;
+  const grant = bannerButton('許可する', 'primary', async () => {
+    if ((await state.handle.requestPermission({ mode: 'readwrite' })) === 'granted') await resume();
+  }, onChange);
   el.append(text, grant);
+  if (canChooseFolder()) el.append(choose('フォルダを選び直す', ''));
 }

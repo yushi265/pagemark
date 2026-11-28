@@ -646,9 +646,17 @@ test('書き出したファイルから別のブラウザに戻すと動画の�
   expect(await videosInDb(extPage)).toEqual([{ ...saved, downloadId: null, restored: true }]);
   await expect(list.locator('.card .video-chip')).toHaveText(/^🎞/);
   await expect(list.locator('#video-permission')).toContainText('復元したデータでは動画の保存先がフォルダ「chosen」でした。');
+  // フォルダを選べないブラウザ（Brave の既定）では、選ぶボタンの代わりにダウンロードフォルダに保存することを伝える。
+  await list.evaluate(() => {
+    delete window.showDirectoryPicker;
+    return globalThis.pagemarkList.reloadData();
+  });
+  await expect(list.locator('#video-permission')).toContainText(`このブラウザではフォルダを選べないので、ダウンロード\\pagemark-video に保存します。`);
+  await expect(list.locator('#video-permission button', { hasText: 'フォルダを選ぶ' })).toHaveCount(0);
 
   await list.evaluate(() => {
     window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('again', { create: true });
+    return globalThis.pagemarkList.reloadData();
   });
   await list.locator('#video-permission button', { hasText: 'フォルダを選ぶ' }).click();
   await expect(list.locator('#video-permission')).toBeHidden();
