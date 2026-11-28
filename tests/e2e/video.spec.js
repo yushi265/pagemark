@@ -428,26 +428,37 @@ test('確認の後に別の画面で保存が始まっていたら、中止に�
   await sw.evaluate((vid) => globalThis.pagemark.videos.cancel(vid), id);
 });
 
-test('保存先フォルダの許可が切れたら一覧とサイドパネルで知らせ、ボタン 1 つで許可を出し直すと待っていた保存が進む', async ({ context, sw, extensionId, extPage, server }) => {
+// 一度保存した記録を、許可が切れていたために止まった保存（offscreen が「許可が要る」と答えたとき）の状態に書き換え、開いている画面に知らせる。
+async function makeWaiting(extPage, videoId) {
+  await extPage.evaluate(async (id) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const v = await db.getVideo(id);
+    await db.idb.put('videos', { ...v, status: 'waiting', error: { reason: 'permission' }, dest: null, progress: 0 });
+    db.close();
+    await chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
+  }, videoId);
+}
+
+test('保存先フォルダの許可が切れただけでは知らせず、許可を待つ保存ができたら一覧とサイドパネルで知らせ、ボタン 1 つで許可を出し直すと待っていた保存が進む', async ({ context, sw, extensionId, extPage, server }) => {
   await chooseOpfsFolder(extPage);
   const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`]);
   await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
-  // 一度保存した記録を、許可が切れていたために止まった保存（offscreen が「許可が要る」と答えたとき）の状態に書き換える。
   const id = await saveFirstMedia(sw, tabIds[0]);
   await expect.poll(async () => (await videosInDb(extPage))[0].status, { timeout: 30_000 }).toBe('done');
-  await extPage.evaluate(async (videoId) => {
-    const { PagemarkDb } = await import('/lib/db.js');
-    const db = await PagemarkDb.open();
-    const v = await db.getVideo(videoId);
-    await db.idb.put('videos', { ...v, status: 'waiting', error: { reason: 'permission' }, dest: null, progress: 0 });
-    db.close();
-  }, id);
 
   const panel = await openSidePanel(context, sw, extensionId, windowId);
   const list = await openList(context, extensionId);
   for (const page of [panel, list]) await page.evaluate(expirePermission);
+  // Chrome はパネルや一覧を閉じるたびに許可を「確認する」に戻すが、保存の途中でなければ、次に保存するときに確かめれば足りる。
   await list.evaluate(() => globalThis.pagemarkList.reloadData());
-  await expect(list.locator('#video-permission')).toContainText('動画の保存先フォルダ「chosen」への書き込みの許可が切れています。');
+  await extPage.evaluate(() => chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {}));
+  await expect(list.locator('.card .video-chip')).toHaveText('🎞 0:06');
+  await expect(list.locator('#video-permission')).toBeHidden();
+  await expect(panel.locator('#video-permission')).toBeHidden();
+
+  await makeWaiting(extPage, id);
+  await expect(list.locator('#video-permission')).toContainText('保存先フォルダ「chosen」への書き込みの許可を待っている動画が 1 本あります。');
   await expect(list.locator('.card .video-chip')).toHaveText('🎞 許可待ち');
   // 一覧は同じウィンドウのタブとして開くので、パネルが追う動画のタブを前に戻す。
   await sw.evaluate((tabId) => chrome.tabs.update(tabId, { active: true }), tabIds[0]);
@@ -461,8 +472,56 @@ test('保存先フォルダの許可が切れたら一覧とサイドパネル�
 
   await panel.locator('#video-permission button', { hasText: '許可する' }).click();
   await expect(panel.locator('#video-permission')).toBeHidden();
+  await expect(list.locator('#video-permission')).toBeHidden();
   await expect(panel.locator('#saved-videos .video-status')).toContainText('保存済み（フォルダ「chosen」）', { timeout: 30_000 });
   expect(await opfsFiles(extPage)).toHaveLength(2);
+});
+
+// 許可しないと答えた後や、確認ダイアログを出せない画面（Chrome 142 以前のサイドパネル）では、『許可する』を押しても許可が出ない。
+function denyPermission() {
+  const proto = FileSystemHandle.prototype;
+  const query = proto.queryPermission;
+  const request = proto.requestPermission;
+  proto.queryPermission = function (opts) {
+    return this.name === 'chosen' ? Promise.resolve('denied') : query.call(this, opts);
+  };
+  proto.requestPermission = function (opts) {
+    return this.name === 'chosen' ? Promise.resolve('denied') : request.call(this, opts);
+  };
+}
+
+test('保存先フォルダの許可が出せなくても、知らせの「フォルダを選び直す」で別のフォルダに保存を続けられ、フォルダを選べないブラウザでは選び直しを出さない', async ({ context, sw, extensionId, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const id = await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage))[0].status, { timeout: 30_000 }).toBe('done');
+
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  const list = await openList(context, extensionId);
+  await panel.evaluate(() => {
+    // Brave は既定で File System Access API を切っているので、フォルダを選ぶ関数が無い。
+    delete window.showDirectoryPicker;
+  });
+  for (const page of [panel, list]) await page.evaluate(denyPermission);
+  await makeWaiting(extPage, id);
+
+  const banner = list.locator('#video-permission');
+  await expect(banner).toContainText('保存先フォルダ「chosen」への書き込みの許可を待っている動画が 1 本あります。');
+  await banner.locator('button', { hasText: '許可する' }).click();
+  await expect(banner).toBeVisible();
+
+  await expect(panel.locator('#video-permission')).toContainText('このブラウザではフォルダを選び直せないので、許可できないときは一覧の「設定」で保存先をダウンロードフォルダに戻してください。');
+  await expect(panel.locator('#video-permission button', { hasText: 'フォルダを選び直す' })).toHaveCount(0);
+
+  await list.evaluate(() => {
+    window.showDirectoryPicker = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('again', { create: true });
+  });
+  await banner.locator('button', { hasText: 'フォルダを選び直す' }).click();
+  await expect(banner).toBeHidden();
+  await expect(panel.locator('#video-permission')).toBeHidden();
+  await expect.poll(async () => (await videosInDb(extPage))[0], { timeout: 30_000 }).toMatchObject({ status: 'done', dest: { type: 'folder', folder: 'again' } });
+  expect(await opfsFiles(extPage, 'again')).toHaveLength(1);
 });
 
 test('続けて頼んだ保存は前の保存の後に順に進み、帯域が同じ画質では確かめた画質（大きいほう）を保存する', async ({ sw, extPage, server }) => {
