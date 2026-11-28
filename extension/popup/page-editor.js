@@ -67,10 +67,12 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
 
   // 読み込みを待つ間に別のタブへ切り替わると、古い描画が新しい対象のフォームを書き換えてロックを外すので、
   // 必要なデータを読み終えて表示対象がまだ同じことを確かめてから、フォームを一度に書き換える。
-  async function renderForm(mySeq) {
+  async function renderForm(mySeq, { keepDraft = false } = {}) {
     const bm = state.bookmark;
     const [tags, folders] = await Promise.all([db.listTags(), db.listFolders()]);
     if (mySeq !== seq) return false;
+    // 読み込みを待つ間にも入力は続くので、書き換える直前の入力を重ねる。
+    const draft = keepDraft ? { fields: currentFields(), initial: state.initial } : null;
     state.tagNames = new Map(tags.map((t) => [t.id, t.name]));
     tagInput.setAvailable(tags);
     $('form').hidden = false;
@@ -85,6 +87,7 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     deleteArmedUntil = 0;
     $('form').dataset.mode = bm ? 'edit' : 'create';
     state.initial = currentFields();
+    if (draft) restoreDraft(draft.fields, draft.initial);
     ready = true;
     $('form').inert = false;
 
@@ -132,11 +135,8 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     if (!notice || mySeq !== seq) return;
     onRegisterNotice();
     if (!state.bookmark) {
-      const fields = currentFields();
-      const createInitial = state.initial;
       state.bookmark = bookmark;
-      if (!(await renderForm(mySeq))) return;
-      restoreDraft(fields, createInitial);
+      if (!(await renderForm(mySeq, { keepDraft: true }))) return;
     }
     showNotice(
       notice.status === 'created'

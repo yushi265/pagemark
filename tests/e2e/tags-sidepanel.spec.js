@@ -308,16 +308,29 @@ test('サイドパネル：書きかけのまま別のタブにいてショー�
   await sw.evaluate(() => {
     chrome.sidePanel.open = () => Promise.resolve();
   });
+  // 編集フォームへの切り替えに要るフォルダの読み込みを遅らせ、その間にも入力を続ける。
+  await panel.evaluate(() => {
+    const getAll = IDBObjectStore.prototype.getAll;
+    IDBObjectStore.prototype.getAll = function (...args) {
+      const request = getAll.apply(this, args);
+      if (this.name !== 'folders') return request;
+      const add = request.addEventListener.bind(request);
+      request.addEventListener = (type, listener, options) =>
+        add(type, type === 'success' ? (event) => setTimeout(() => listener(event), 600) : listener, options);
+      return request;
+    };
+  });
   await sw.evaluate(async (id) => globalThis.pagemark.onCommand('register-page', await chrome.tabs.get(id)), tabIds[0]);
   await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'true');
+  await panel.locator('#title').fill('書きかけの題（続き）');
   await expect(panel.locator('#notice')).toHaveText('登録しました。書きかけの内容は「保存」で反映します。');
   await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
-  await expect(panel.locator('#title')).toHaveValue('書きかけの題');
+  await expect(panel.locator('#title')).toHaveValue('書きかけの題（続き）');
   await panel.locator('#submit').click();
   await expect(panel.locator('#notice')).toHaveText('保存しました');
   const bookmarks = await listBookmarks(extPage);
   expect(bookmarks).toHaveLength(1);
-  expect(bookmarks[0]).toMatchObject({ title: '書きかけの題', url });
+  expect(bookmarks[0]).toMatchObject({ title: '書きかけの題（続き）', url });
 });
 
 test('ツールバーのアイコンは既定でサイドパネルを開閉し、設定でポップアップに戻せる', async ({ context, sw, extensionId }) => {
