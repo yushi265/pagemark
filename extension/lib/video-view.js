@@ -1,5 +1,5 @@
 import { REFUSALS, formatDuration, formatBytes } from './media-policy.js';
-import { FAILURE_MESSAGES, isActive } from './video-status.js';
+import { FAILURE_MESSAGES, isActive, canRetry } from './video-status.js';
 import { sendMessage } from './messaging.js';
 
 export const DEFAULT_VIDEO_DIR = 'ダウンロード\\pagemark-video';
@@ -91,7 +91,7 @@ export function videoRow(video, { forget = false } = {}) {
   // 復元した記録はダウンロードの ID を持たず、このブラウザの履歴からファイルを開けない。
   if (video.status === 'done' && video.dest?.type === 'downloads' && video.downloadId != null) actions.append(button('開く', 'open'), button('フォルダで表示', 'show'));
   if (isActive(video)) actions.append(button('中止', 'cancel'));
-  if (video.status === 'failed' || video.status === 'cancelled') actions.append(button('やり直す', 'retry'));
+  if (canRetry(video)) actions.append(button('やり直す', 'retry'));
   if (forget && !isActive(video)) actions.append(button('記録を外す', 'forget', 'danger'));
   if (actions.children.length > 0) li.append(actions);
   return li;
@@ -168,6 +168,8 @@ function bannerButton(label, cls, onClick, onChange) {
       // 選ぶダイアログを閉じただけのときは、今のままにする。
       if (e?.name !== 'AbortError') throw e;
     } finally {
+      // 一覧とサイドパネルの両方に出ているので、押さなかった側の知らせも消す。
+      chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
       await onChange();
     }
   });
@@ -190,7 +192,7 @@ export function renderPermissionBanner(el, state, { db, onChange }) {
         await chooseVideoFolder(db);
         await resume();
       }, onChange),
-      bannerButton(`${DEFAULT_VIDEO_DIR} のままにする`, '', () => db.setVideoFolder(null), onChange),
+      bannerButton(`${DEFAULT_VIDEO_DIR} のままにする`, '', () => db.dismissVideoFolderHint(), onChange),
     );
     return;
   }

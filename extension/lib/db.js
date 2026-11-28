@@ -615,6 +615,11 @@ export class PagemarkDb {
     await tx.done;
   }
 
+  // 別の画面で先にフォルダを選んでいても、その選択は消さない。
+  async dismissVideoFolderHint() {
+    await this.idb.delete('handles', VIDEO_FOLDER_HINT_KEY);
+  }
+
   async getVideoFolderHint() {
     return (await this.idb.get('handles', VIDEO_FOLDER_HINT_KEY)) ?? null;
   }

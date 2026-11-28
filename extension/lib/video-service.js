@@ -2,6 +2,7 @@ import { normalizeUrl, isPrivateHost } from './url.js';
 import { mediaKindOf, isYouTubeUrl, REFUSALS, videoFileName, assertReachable } from './media-policy.js';
 import { inspectMedia } from './media-inspect.js';
 import { registerTab, PageChangedError } from './register.js';
+import { canRetry } from './video-status.js';
 
 const MEDIA_LIMIT = 20;
 const SENT_HEADERS_LIMIT = 500;
@@ -14,7 +15,6 @@ const MAX_INIT_BYTES = 4 * 1024 * 1024;
 const OFFSCREEN_URL = 'offscreen/video.html';
 const DOWNLOAD_DIR = 'pagemark-video';
 const mediaKey = (tabId) => `media:${tabId}`;
-const RESTORED_PAGE = 'https://restored.invalid/';
 
 const HLS_FILTER = { urls: ['*://*/*.m3u8*'], types: ['xmlhttprequest', 'other', 'media'] };
 // <video> の読み込みだけなら数は少ないので、URL を問わず受けて Content-Type で判定する。
@@ -377,19 +377,17 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
         return false;
       }
       // 見つけた後でプレイリストが差し替わることがあるので、保存を始める前にもう一度断る対象かを確かめる。
-      // 読み込んだファイルの pageUrl は、実際に動画を見つけたタブの URL とは限らないので、LAN 内のページとして信じない。
-      const reachFrom = video.restored ? RESTORED_PAGE : video.pageUrl;
-      assertReachable(video.sourceUrl, reachFrom);
-      await setLanBlock(!isPrivateHost(hostOf(reachFrom)));
+      assertReachable(video.sourceUrl, video.pageUrl);
+      await setLanBlock(!isPrivateHost(hostOf(video.pageUrl)));
       const info = await inspectMedia(
         { url: video.sourceUrl, kind: video.kind },
-        fetchersFor(JOB_RULE, video.headers, { pageUrl: reachFrom, sourceUrl: video.sourceUrl, automatic: false }),
+        fetchersFor(JOB_RULE, video.headers, { pageUrl: video.pageUrl, sourceUrl: video.sourceUrl, automatic: false }),
       );
       if (!info.ok) {
         await fail(db, video.id, { reason: info.reason });
         return false;
       }
-      for (const host of info.hosts) assertReachable(`https://${host}/`, reachFrom);
+      for (const host of info.hosts) assertReachable(`https://${host}/`, video.pageUrl);
       await setRefererRule(JOB_RULE, info.hosts, video.headers);
       await db.updateVideo(video.id, {
         status: 'running',
@@ -405,7 +403,7 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
           id: video.id,
           kind: video.kind,
           sourceUrl: video.sourceUrl,
-          pageUrl: reachFrom,
+          pageUrl: video.pageUrl,
           variant: info.variant ?? null,
           filename: video.filename,
           toFolder: Boolean(folder),
@@ -515,7 +513,8 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   function retry(id) {
     return inJobs(async () => {
       const db = await getDb();
-      const updated = await db.updateVideo(id, { status: 'queued', progress: 0, error: null, dest: null, downloadId: null });
+      const current = await db.getVideo(id);
+      const updated = current && canRetry(current) && (await db.updateVideo(id, { status: 'queued', progress: 0, error: null, dest: null, downloadId: null }));
       if (!updated) throw new Error('この記録はやり直せません');
       broadcastVideos();
       await pumpLocked();

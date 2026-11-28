@@ -64,15 +64,15 @@ async function exported(db) {
 function restored({ page, toDownloads, toFolder, failed, running }, owner = page) {
   const at = { bookmarkId: owner.id, pageKey: owner.key, restored: true };
   return [
-    { ...toDownloads, ...at, downloadId: null },
+    { ...toDownloads, ...at, downloadId: null, dest: { type: 'downloads' } },
     { ...toFolder, ...at, downloadId: null },
     { ...failed, ...at, downloadId: null },
-    { ...running, ...at, status: 'failed', progress: 0, error: { reason: 'interrupted' }, downloadId: null },
+    { ...running, ...at, status: 'failed', progress: 0, error: { reason: 'restored' }, downloadId: null },
   ].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 describe('動画の記録の書き出し・読み込み', () => {
-  it('置き換えで往復すると動画の記録が元どおりになり、保存の途中だったものは中断としてやり直せる', async () => {
+  it('置き換えで往復すると動画の記録が元どおりになり、保存の途中だったものは失敗として戻る', async () => {
     const s = await seedVideos(src);
     await dst.addBookmark({ url: 'https://old.example/', title: '消える' });
     const result = await importData(dst, parseExport(await exported(src)), 'replace');
@@ -81,9 +81,11 @@ describe('動画の記録の書き出し・読み込み', () => {
     expect(await dst.listVideosOfBookmark(s.other.id)).toEqual([]);
   });
 
-  it('書き出しには動画のファイルの中身もダウンロードの ID も入らない', async () => {
+  it('書き出しには動画のファイルの中身もダウンロードの ID も端末上のパスも入らない', async () => {
     await seedVideos(src);
-    const json = JSON.parse(await exported(src));
+    const text = await exported(src);
+    expect(text).not.toContain('/Users/me');
+    const json = JSON.parse(text);
     const videos = json.bookmarks.find((b) => b.url === PAGE).videos;
     expect(videos.map((v) => v.filename).sort()).toEqual(['four.mp4', 'one.mp4', 'three.mp4', 'two.mp4']);
     for (const v of videos) {
@@ -175,6 +177,7 @@ describe('動画の記録の書き出し・読み込み', () => {
             { ...good, id: 'v5', status: 'constructor' },
             { ...good, id: 'v6', status: ['queued'] },
             { ...good, id: '' },
+            { ...good, id: '../x' },
             null,
           ],
         },
@@ -182,6 +185,12 @@ describe('動画の記録の書き出し・読み込み', () => {
     });
     expect(parsed.entries).toHaveLength(1);
     expect(parsed.entries[0].videos.map((v) => v.id)).toEqual(['v1']);
+  });
+
+  it('保存名のパス区切りや使えない文字は読み込むときに除く', () => {
+    const video = { id: 'v1', pageUrl: PAGE, sourceUrl: 'https://cdn.example/a.m3u8', kind: 'hls', filename: '../sub\\a:b.mp4', status: 'done' };
+    const parsed = parseExport({ format: 'pagemark', version: 3, folders: [], bookmarks: [{ id: 'x', url: PAGE, videos: [video] }] });
+    expect(parsed.entries[0].videos[0].filename).toBe('.. sub a b.mp4');
   });
 });
 
@@ -218,6 +227,14 @@ describe('動画の保存先フォルダ', () => {
     await src.setVideoFolder(null);
     await importData(dst, parseExport(await exported(src)), 'replace');
     expect(await dst.getVideoFolderHint()).toBeNull();
+  });
+
+  it('「ダウンロードフォルダのままにする」は、別の画面で先に選んだフォルダを消さない', async () => {
+    await src.setVideoFolder({ name: 'chosen' });
+    await importData(dst, parseExport(await exported(src)), 'replace');
+    await dst.setVideoFolder({ name: 'again' });
+    await dst.dismissVideoFolderHint();
+    expect(await dst.getVideoFolder()).toEqual({ name: 'again' });
   });
 
   it('追加の読み込みでは手元の保存先を変えない', async () => {

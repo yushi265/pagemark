@@ -444,8 +444,8 @@ test('書き出したファイルから別のブラウザに戻すと動画の�
   })).toEqual({ folder: 'again', hint: null });
 });
 
-test('読み込んだ動画の記録をやり直すときは、ファイルのページの URL を LAN 内のページとして信じない', async ({ sw, extPage, server }) => {
-  const id = await extPage.evaluate(async (origin) => {
+test('読み込んだ動画の記録はファイルの中身だけではやり直せず、動画の取得先に要求を送らない', async ({ sw, extPage, server }) => {
+  await extPage.evaluate(async (origin) => {
     const { PagemarkDb } = await import('/lib/db.js');
     const { parseExport, importData } = await import('/lib/transfer.js');
     const db = await PagemarkDb.open();
@@ -453,12 +453,19 @@ test('読み込んだ動画の記録をやり直すときは、ファイルの�
     const file = { format: 'pagemark', version: 3, folders: [], bookmarks: [{ id: 'b1', url: `${origin}/watch/mp4`, title: '動画', videos: [video] }] };
     await importData(db, parseExport(file), 'replace');
     db.close();
-    return video.id;
   }, server.origin);
   const before = server.state.videoRequests.length;
-  await sw.evaluate((videoId) => globalThis.pagemark.videos.retry(videoId), id);
-  await expect.poll(async () => (await videosInDb(extPage)).map((v) => [v.status, v.error?.message]), { timeout: 15_000 }).toEqual([
-    ['failed', 'LAN 内のアドレスを指す動画は保存できません'],
-  ]);
+  const error = await sw.evaluate(() => globalThis.pagemark.videos.retry('v1').then(() => null, (e) => e.message));
+  expect(error).toBe('この記録はやり直せません');
+  expect((await videosInDb(extPage)).map((v) => v.status)).toEqual(['failed']);
   expect(server.state.videoRequests).toHaveLength(before);
+  const buttons = await extPage.evaluate(async () => {
+    const { videoRow } = await import('/lib/video-view.js');
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    const [video] = await db.listVideos();
+    db.close();
+    return [...videoRow(video, { forget: true }).querySelectorAll('button')].map((b) => b.textContent);
+  });
+  expect(buttons).toEqual(['記録を外す']);
 });

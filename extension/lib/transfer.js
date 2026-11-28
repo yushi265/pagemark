@@ -2,6 +2,7 @@ import { buildBookmarkRecord, ValidationError } from './db.js';
 import { truncateUtf8, MAX_TEXT_BYTES } from './search-index.js';
 import { sanitizeSettings } from './settings.js';
 import { cleanTagName, uniqueTagNames } from './tags.js';
+import { sanitizeFileName } from './media-policy.js';
 import { TRANSITIONS, isActive } from './video-status.js';
 
 export const EXPORT_FORMAT = 'pagemark';
@@ -49,8 +50,12 @@ export async function exportData(db, { now = Date.now(), settings = null } = {})
         ? { kind: thumb.kind, type: thumb.blob.type, width: thumb.width, height: thumb.height, data: await blobToBase64(thumb.blob) }
         : null,
       linkCheck: link ? { ...link, id: undefined } : null,
-      // 動画のファイルは入れない。ダウンロードの ID はこのブラウザの履歴でしか意味を持たない。
-      videos: videos.map(({ bookmarkId, pageKey, downloadId, progress, ...v }) => v),
+      // 動画のファイルは入れない。ダウンロードの ID はこのブラウザの履歴でしか意味を持たず、
+      // ダウンロード先の絶対パスは利用者名などを含むうえ、戻した画面では使わない。
+      videos: videos.map(({ bookmarkId, pageKey, downloadId, progress, dest, ...v }) => ({
+        ...v,
+        dest: dest?.type === 'downloads' ? { type: 'downloads' } : dest,
+      })),
     };
     parts.push(new Blob([`${count > 0 ? ',' : ''}${JSON.stringify(item)}`]));
     count += 1;
@@ -101,21 +106,22 @@ function httpUrl(v) {
 }
 
 function parseDest(d) {
-  if (d?.type === 'downloads' && typeof d.path === 'string') return { type: 'downloads', path: d.path };
+  if (d?.type === 'downloads') return { type: 'downloads' };
   if (d?.type === 'folder' && typeof d.folder === 'string') return { type: 'folder', folder: d.folder };
   return null;
 }
 
-// 書き出した時点で保存の途中だった記録は、このブラウザでは続きを取れないので「中断」として戻し、やり直せるようにする。
+// 書き出した時点で保存の途中だった記録は、このブラウザでは続きを取れないので失敗として戻す。
 function parseVideo(v) {
   const sourceUrl = httpUrl(v?.sourceUrl);
   const pageUrl = httpUrl(v?.pageUrl);
-  if (typeof v?.id !== 'string' || v.id === '' || !sourceUrl || !pageUrl || !VIDEO_KINDS.includes(v.kind) || !str(v.filename)) return null;
+  const filename = sanitizeFileName(v?.filename);
+  if (typeof v?.id !== 'string' || !/^[\w-]{1,64}$/.test(v.id) || !sourceUrl || !pageUrl || !VIDEO_KINDS.includes(v.kind) || !filename) return null;
   if (typeof v.status !== 'string' || !Object.hasOwn(TRANSITIONS, v.status)) return null;
   const interrupted = isActive(v);
   const status = interrupted ? 'failed' : v.status;
   const error = interrupted
-    ? { reason: 'interrupted' }
+    ? { reason: 'restored' }
     : v.error && typeof v.error === 'object'
       ? { reason: typeof v.error.reason === 'string' ? v.error.reason : null, message: typeof v.error.message === 'string' ? v.error.message : null }
       : null;
@@ -129,7 +135,7 @@ function parseVideo(v) {
     pageUrl,
     sourceUrl,
     kind: v.kind,
-    filename: v.filename,
+    filename,
     headers,
     status,
     progress: status === 'done' ? 1 : 0,

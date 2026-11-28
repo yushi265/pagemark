@@ -22,4 +22,11 @@ export function isActive(video) {
 export const FAILURE_MESSAGES = Object.freeze({
   interrupted: '保存の途中でブラウザか拡張が止まりました',
   permission: '保存先フォルダへの書き込みが許可されていません',
+  restored: '保存の途中で書き出した記録です。ページを開いて保存し直してください',
 });
+
+// 読み込んだ記録の動画の URL や Referer は、実際のタブで見つけたものとは限らない。Cookie を付けた取得を
+// ファイルの中身だけで始めさせないよう、やり直しは受け付けず、ページで見つけ直してから保存してもらう。
+export function canRetry(video) {
+  return !video.restored && (video.status === 'failed' || video.status === 'cancelled');
+}
