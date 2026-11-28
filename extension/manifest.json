@@ -38,6 +38,12 @@
       },
       "description": "このページに ×（もう見ない）を付ける・外す"
     },
+    "add-later": {
+      "suggested_key": {
+        "default": "Alt+Shift+L"
+      },
+      "description": "このページを あとで見る に追加"
+    },
     "_execute_action": {
       "suggested_key": {
         "default": "Alt+Shift+P"
