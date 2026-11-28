@@ -4,7 +4,7 @@ import { ALL, ROOT, filterBookmarks } from '../lib/bookmark-filter.js';
 import { flattenTree } from '../lib/folder-tree.js';
 import { compareTags } from '../lib/tags.js';
 import { hostnameOf, normalizeUrl } from '../lib/url.js';
-import { notifyDataChanged } from '../lib/messaging.js';
+import { notifyDataChanged, sendMessage } from '../lib/messaging.js';
 import { videosByBookmark, videoChip } from '../lib/video-view.js';
 import { createPageVideos } from './page-videos.js';
 import { createCardThumbs } from './card-thumbs.js';
@@ -30,13 +30,15 @@ const state = {
   currentKey: null,
   videos: new Map(),
   view: 'card',
+  later: [],
 };
 
 let editor;
 let pageVideos;
 let cardThumbs;
+let laterThumbs;
 
-const TABS = ['page', 'bookmarks', 'videos'];
+const TABS = ['page', 'bookmarks', 'videos', 'later'];
 const TAB_KEY = 'pagemark.sidepanelTab';
 const tabButtons = new Map(TABS.map((name) => [name, $(`tab-${name}`)]));
 
@@ -138,19 +140,42 @@ function renderFilters() {
   $('sp-fav').setAttribute('aria-pressed', String(state.favOnly));
 }
 
-function itemShell(bm, cls) {
+function linkShell(entry, cls) {
   const li = document.createElement('li');
   li.className = cls;
-  li.dataset.id = bm.id;
-  li.dataset.url = bm.url;
-  li.dataset.key = bm.key;
+  li.dataset.id = entry.id;
+  li.dataset.url = entry.url;
+  li.dataset.key = entry.key;
   const link = document.createElement('a');
   link.className = 'sp-link';
-  link.href = bm.url;
-  link.title = bm.url;
+  link.href = entry.url;
+  link.title = entry.url;
   const title = document.createElement('span');
   title.className = 'sp-title';
-  title.textContent = bm.title;
+  title.textContent = entry.title;
+  return { li, link, title };
+}
+
+function thumbBox() {
+  const thumb = document.createElement('span');
+  thumb.className = 'sp-thumb';
+  const img = document.createElement('img');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  thumb.append(img);
+  return { thumb, img };
+}
+
+function siteLine(entry) {
+  const site = document.createElement('span');
+  site.className = 'sp-sub';
+  site.textContent = entry.siteName || hostnameOf(entry.url);
+  return site;
+}
+
+function itemShell(bm, cls) {
+  const { li, link, title } = linkShell(bm, cls);
   const star = document.createElement('button');
   star.type = 'button';
   star.className = 'star-toggle';
@@ -176,13 +201,7 @@ function tagPills(bm) {
 
 function cardFor(bm) {
   const { li, link, title, star } = itemShell(bm, 'sp-item sp-card');
-  const thumb = document.createElement('span');
-  thumb.className = 'sp-thumb';
-  const img = document.createElement('img');
-  img.alt = '';
-  img.loading = 'lazy';
-  img.decoding = 'async';
-  thumb.append(img);
+  const { thumb, img } = thumbBox();
   if (state.videos.has(bm.id)) {
     const mark = document.createElement('span');
     mark.textContent = '▶';
@@ -190,13 +209,10 @@ function cardFor(bm) {
     renderVideoMark(mark, bm.id);
     thumb.append(mark);
   }
-  const site = document.createElement('span');
-  site.className = 'sp-sub';
-  site.textContent = bm.siteName || hostnameOf(bm.url);
   const tags = document.createElement('span');
   tags.className = 'sp-tags';
   tags.append(...tagPills(bm));
-  link.append(thumb, title, site, tags);
+  link.append(thumb, title, siteLine(bm), tags);
   li.append(link, star);
   cardThumbs.attach(li, img, bm);
   return li;
@@ -225,8 +241,50 @@ function rowFor(bm) {
   return li;
 }
 
+const LATER_ACTIONS = [
+  ['seen', '見た', '見た（あとで見るから外す）'],
+  ['move', 'ブックマークへ', 'ブックマークに移す'],
+  ['dismiss', '×', '×（もう見ない）を付けて外す'],
+];
+
+function laterCardFor(item) {
+  const { li, link, title } = linkShell(item, 'sp-item sp-card');
+  const { thumb, img } = thumbBox();
+  link.append(thumb, title, siteLine(item));
+  const actions = document.createElement('div');
+  actions.className = 'sp-actions';
+  for (const [action, text, label] of LATER_ACTIONS) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = `later-${action}`;
+    button.dataset.action = action;
+    button.textContent = text;
+    button.title = label;
+    button.setAttribute('aria-label', `${item.title}: ${label}`);
+    actions.append(button);
+  }
+  li.append(link, actions);
+  laterThumbs.attach(li, img, item);
+  return li;
+}
+
+function renderLater() {
+  laterThumbs.reset();
+  $('later-list').replaceChildren(...state.later.map(laterCardFor));
+  markCurrent();
+  const count = state.later.length;
+  $('later-count').textContent = count === 0 ? 'あとで見るページはありません' : `${count.toLocaleString()} 件（新しい順）`;
+  $('later-mark').hidden = count === 0;
+  $('later-mark').textContent = String(count);
+}
+
+async function reloadLater() {
+  state.later = await state.db.listLater();
+  renderLater();
+}
+
 function markCurrent() {
-  for (const li of $('sp-list').children) {
+  for (const li of [...$('sp-list').children, ...$('later-list').children]) {
     if (li.dataset.key === state.currentKey) li.setAttribute('aria-current', 'page');
     else li.removeAttribute('aria-current');
   }
@@ -357,6 +415,10 @@ $('sp-list').addEventListener('click', async (event) => {
     }
     return;
   }
+  await openFromCard(event, li);
+});
+
+async function openFromCard(event, li) {
   if (!event.target.closest('.sp-link')) return;
   event.preventDefault();
   const url = li.dataset.url;
@@ -367,13 +429,55 @@ $('sp-list').addEventListener('click', async (event) => {
   const tab = await activeTab();
   if (tab) await chrome.tabs.update(tab.id, { url });
   else await chrome.tabs.create({ url, windowId: state.windowId });
-});
+}
+
 // 中ボタンのクリックは click ではなく auxclick で届く。
-$('sp-list').addEventListener('auxclick', async (event) => {
+async function openInBackground(event) {
   const li = event.target.closest('.sp-item');
   if (event.button !== 1 || !li || !event.target.closest('.sp-link')) return;
   event.preventDefault();
   await chrome.tabs.create({ url: li.dataset.url, windowId: state.windowId, active: false });
+}
+$('sp-list').addEventListener('auxclick', openInBackground);
+$('later-list').addEventListener('auxclick', openInBackground);
+
+function showLaterNotice(text, isError = false) {
+  $('later-notice').textContent = text;
+  $('later-notice').classList.toggle('error', isError);
+  $('later-notice').hidden = !text;
+}
+
+// 再読込の前に押された古いカードで、置き換わった別ページを変えないよう、カードに出ていた URL で照合する。
+async function runLaterAction(action, id, url) {
+  if (action === 'seen') {
+    await state.db.removeLater(id, { expectedUrl: url });
+    return '見たページを外しました';
+  }
+  if (action === 'move') {
+    const { status } = await state.db.moveLaterToBookmark(id, { expectedUrl: url });
+    return status === 'created' ? 'ブックマークに移しました' : '登録済みのページだったので、あとで見るから外しました';
+  }
+  await sendMessage({ type: 'dismissLater', id, url });
+  return '×を付けて外しました';
+}
+
+$('later-list').addEventListener('click', async (event) => {
+  const li = event.target.closest('.sp-item');
+  if (!li) return;
+  const button = event.target.closest('button[data-action]');
+  if (!button) {
+    await openFromCard(event, li);
+    return;
+  }
+  button.disabled = true;
+  try {
+    showLaterNotice(await runLaterAction(button.dataset.action, li.dataset.id, li.dataset.url));
+  } catch (e) {
+    showLaterNotice(`できませんでした: ${e.message}`, true);
+  }
+  // 自分が送った dataChanged は自分には届かないので、移した先のブックマークも自分で読み直す。
+  await Promise.all([reloadList(), reloadLater()]);
+  await notifyDataChanged();
 });
 
 $('open-list').addEventListener('click', async () => {
@@ -407,9 +511,9 @@ chrome.runtime.onMessage.addListener((message) => {
   if (message?.type !== 'dataChanged' || !editor) return;
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(async () => {
-    await reloadList();
+    await Promise.all([reloadList(), reloadLater()]);
     if (!editor.isDirty()) await showActiveTab();
-    else await Promise.all([editor.showRegisterNoticeOverDraft().catch(() => {}), pageVideos.render().catch(() => {})]);
+    else await Promise.all([editor.showRegisterNoticeOverDraft().catch(() => {}), pageVideos.render().catch(() => {}), editor.renderLater().catch(() => {})]);
   }, 100);
 });
 
@@ -441,10 +545,11 @@ async function boot() {
   state.db = await PagemarkDb.open();
   state.windowId = await resolveWindowId();
   pageVideos = createPageVideos({ db: state.db });
-  cardThumbs = createCardThumbs({ db: state.db, fallbackUrl: (url) => faviconUrl(url, 64) });
+  cardThumbs = createCardThumbs({ getThumb: (id) => state.db.getThumb(id), fallbackUrl: (url) => faviconUrl(url, 64) });
+  laterThumbs = createCardThumbs({ getThumb: (id) => state.db.getLaterThumb(id), fallbackUrl: (url) => faviconUrl(url, 64) });
   // ショートカットで登録して開いたパネルが前回のタブのままだと、登録できたのか見えない。
   editor = createPageEditor({ db: state.db, onChange: () => reloadList(), onRegisterNotice: () => selectTab('page') });
-  await Promise.all([reloadList(), showActiveTab()]);
+  await Promise.all([reloadList(), reloadLater(), showActiveTab()]);
   document.body.dataset.ready = 'true';
 }
 

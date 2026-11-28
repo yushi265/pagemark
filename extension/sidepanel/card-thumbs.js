@@ -3,7 +3,7 @@
 const CACHE_LIMIT = 300;
 const PRELOAD_MARGIN = '400px 0px';
 
-export function createCardThumbs({ db, fallbackUrl }) {
+export function createCardThumbs({ getThumb, fallbackUrl }) {
   const cache = new Map();
   const loading = new Map();
   const targets = new WeakMap();
@@ -31,8 +31,7 @@ export function createCardThumbs({ db, fallbackUrl }) {
       return Promise.resolve(url);
     }
     if (!loading.has(key)) {
-      const pending = db
-        .getThumb(bm.id)
+      const pending = getThumb(bm.id)
         .then((thumb) => {
           const url = thumb?.blob ? URL.createObjectURL(thumb.blob) : null;
           cache.set(key, url);

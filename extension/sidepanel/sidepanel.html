@@ -17,6 +17,7 @@
       <button type="button" role="tab" id="tab-page" data-tab="page" aria-controls="panel-page" aria-selected="false" tabindex="-1">このページ</button>
       <button type="button" role="tab" id="tab-bookmarks" data-tab="bookmarks" aria-controls="panel-bookmarks" aria-selected="false" tabindex="-1">ブックマーク</button>
       <button type="button" role="tab" id="tab-videos" data-tab="videos" aria-controls="panel-videos" aria-selected="false" tabindex="-1">動画<span id="video-mark" class="tab-mark" hidden></span></button>
+      <button type="button" role="tab" id="tab-later" data-tab="later" aria-controls="panel-later" aria-selected="false" tabindex="-1">あとで<span id="later-mark" class="tab-mark" hidden></span></button>
     </div>
 
     <section id="panel-page" class="tab-panel" role="tabpanel" tabindex="0" aria-labelledby="tab-page" aria-live="polite" hidden>
@@ -32,6 +33,7 @@
         <p id="dismissed-note" class="dismissed-note" hidden></p>
         <div class="row">
           <button type="button" id="dismiss-toggle" aria-pressed="false">× もう見ない</button>
+          <button type="button" id="later-toggle" aria-pressed="false">あとで見る</button>
           <label class="inline hide-site"><input type="checkbox" id="hide-site">このサイトでは×のリンクを含む行ごと隠す</label>
         </div>
       </section>
@@ -71,6 +73,12 @@
       </div>
       <ul id="sp-list" class="sp-list"></ul>
       <button type="button" id="sp-more" hidden>さらに表示</button>
+    </section>
+
+    <section id="panel-later" class="tab-panel" role="tabpanel" tabindex="0" aria-labelledby="tab-later" hidden>
+      <p id="later-count" class="muted" aria-live="polite"></p>
+      <p id="later-notice" class="notice" hidden></p>
+      <ul id="later-list" class="sp-list" data-view="card"></ul>
     </section>
 
     <section id="panel-videos" class="tab-panel" role="tabpanel" tabindex="0" aria-labelledby="tab-videos" hidden>

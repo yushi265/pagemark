@@ -87,6 +87,33 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     }
   }
 
+  // あとで見るは右クリックやショートカット、カードの「見た」からも変わるので、フォームとは別に描き直す。
+  let laterSeq = 0;
+  async function renderLater() {
+    const mySeq = ++laterSeq;
+    const page = state.page;
+    if (!page?.supported) return;
+    const item = await db.findLaterByUrl(page.url);
+    if (mySeq !== laterSeq || page !== state.page) return;
+    $('later-toggle').textContent = item ? 'あとで見る から外す' : 'あとで見る';
+    $('later-toggle').setAttribute('aria-pressed', String(Boolean(item)));
+  }
+
+  async function toggleLater() {
+    if (!state.page?.supported) return;
+    const button = $('later-toggle');
+    button.disabled = true;
+    try {
+      const { later } = await sendMessage({ type: 'toggleLater', tabId: state.tabId, expectedKey: state.page.key });
+      showNotice(later ? 'あとで見る に追加しました' : 'あとで見る から外しました');
+      await renderLater();
+    } catch (e) {
+      showNotice(e.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function renderFolders(folders, selectedId) {
     const select = $('folder');
     select.replaceChildren(new Option('（フォルダなし）', ''));
@@ -199,6 +226,7 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     if (mySeq !== seq) return;
     state.page = page;
     renderDismiss();
+    renderLater();
     showNotice('');
     $('page-title').textContent = page.title || page.url;
     $('page-host').textContent = hostnameOf(page.url);
@@ -339,6 +367,7 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
   $('favorite').addEventListener('click', () => setFavorite(!state.favorite));
   $('delete').addEventListener('click', remove);
   $('dismiss-toggle').addEventListener('click', toggleDismiss);
+  $('later-toggle').addEventListener('click', toggleLater);
   $('hide-site').addEventListener('change', () => {
     if (state.page?.supported) setHideDismissedOn(hostnameOf(state.page.url), $('hide-site').checked).catch((e) => showNotice(e.message, true));
   });
@@ -348,6 +377,7 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
 
   return {
     show,
+    renderLater,
     showRegisterNoticeOverDraft,
     lock,
     isDirty,

@@ -49,6 +49,9 @@ const state = {
   videoList: [],
   videos: new Map(),
   videoOnly: false,
+  later: [],
+  laterById: new Map(),
+  laterView: false,
 };
 
 let dragging = null;
@@ -85,7 +88,8 @@ const thumbCache = new Map();
 const thumbGeneration = new Map();
 const thumbLoading = new Map();
 
-async function thumbUrlFor(id) {
+// ブックマークとあとで見るの ID はどちらも UUID で重ならないので、画像の URL は 1 つのキャッシュで持つ。
+async function thumbUrlFor(id, load) {
   if (thumbCache.has(id)) {
     const url = thumbCache.get(id);
     thumbCache.delete(id);
@@ -93,8 +97,7 @@ async function thumbUrlFor(id) {
     return url;
   }
   if (!thumbLoading.has(id)) {
-    const pending = state.db
-      .getThumb(id)
+    const pending = load(id)
       .then((thumb) => {
         // 読み込み中に消された・差し替えられたブックマークの URL を残すと、解放されないまま古い画像が出る。
         if (thumbLoading.get(id) !== pending) return null;
@@ -129,12 +132,20 @@ function dropThumb(id) {
   thumbCache.delete(id);
 }
 
+function toolButton(action, text, title) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.title = title;
+  button.textContent = text;
+  button.dataset.action = action;
+  button.setAttribute('aria-label', title);
+  return button;
+}
 
-function createCard(item) {
+function cardSkeleton(id, tools) {
   const card = document.createElement('article');
   card.className = 'card';
-  card.dataset.id = item.id;
-  card.draggable = true;
+  card.dataset.id = id;
 
   const thumb = document.createElement('a');
   thumb.className = 'thumb';
@@ -174,50 +185,68 @@ function createCard(item) {
   meta.append(time, link);
   body.append(title, site, tags, meta);
 
-  const tools = document.createElement('div');
-  tools.className = 'tools';
-  const star = document.createElement('button');
-  star.type = 'button';
-  star.className = 'star-toggle';
-  star.title = 'お気に入り';
-  star.textContent = '★';
-  star.dataset.action = 'star';
-  star.setAttribute('aria-label', 'お気に入り');
-  const edit = document.createElement('button');
-  edit.type = 'button';
-  edit.title = '編集';
-  edit.textContent = '⋯';
-  edit.dataset.action = 'edit';
-  edit.setAttribute('aria-label', '編集');
-  tools.append(star, edit);
+  const toolBox = document.createElement('div');
+  toolBox.className = 'tools';
+  toolBox.append(...tools);
 
-  card.append(thumb, body, tools);
+  card.append(thumb, body, toolBox);
   return card;
 }
 
-function updateCard(card, item) {
+function paintCard(card, entry, { dateLabel, loadThumb }) {
+  card.dataset.url = entry.url;
+  const [thumbLink, body] = card.children;
+  thumbLink.href = entry.url;
+  const title = body.querySelector('.title');
+  title.href = entry.url;
+  title.textContent = entry.title;
+  title.title = entry.title;
+  const [siteIcon, siteName] = body.querySelector('.site').children;
+  if (siteIcon.dataset.url !== entry.url) {
+    siteIcon.src = faviconUrl(entry.url, 16);
+    siteIcon.dataset.url = entry.url;
+  }
+  siteName.textContent = entry.siteName || hostnameOf(entry.url);
+  const time = body.querySelector('time');
+  time.dateTime = new Date(entry.createdAt).toISOString();
+  time.textContent = `${dateLabel} ${formatDateTime(entry.createdAt).slice(0, 10)}`;
+
+  const img = thumbLink.querySelector('img');
+  const thumbKey = `${entry.id}:${entry.thumbKind}:${thumbGeneration.get(entry.id) ?? 0}`;
+  if (card.dataset.thumbFor !== thumbKey) {
+    card.dataset.thumbFor = thumbKey;
+    img.removeAttribute('src');
+    img.className = '';
+    thumbUrlFor(entry.id, loadThumb).then((url) => {
+      if (card.dataset.thumbFor !== thumbKey) return;
+      if (url) {
+        img.className = entry.thumbKind === 'favicon' ? 'icon' : 'cover';
+        img.src = url;
+      } else {
+        img.className = 'icon';
+        img.src = faviconUrl(entry.url, 64);
+      }
+    });
+  }
+}
+
+function createBookmarkCard(item) {
+  const star = toolButton('star', '★', 'お気に入り');
+  star.className = 'star-toggle';
+  const card = cardSkeleton(item.id, [star, toolButton('edit', '⋯', '編集')]);
+  card.draggable = true;
+  return card;
+}
+
+function updateBookmarkCard(card, item) {
   const bm = state.bookmarks.get(item.id);
   if (!bm) return;
-  card.dataset.url = bm.url;
+  paintCard(card, bm, { dateLabel: '登録', loadThumb: (id) => state.db.getThumb(id) });
   const [thumbLink, body, tools] = card.children;
-  thumbLink.href = bm.url;
-  const title = body.querySelector('.title');
-  title.href = bm.url;
-  title.textContent = bm.title;
-  title.title = bm.title;
-  const [siteIcon, siteName] = body.querySelector('.site').children;
-  if (siteIcon.dataset.url !== bm.url) {
-    siteIcon.src = faviconUrl(bm.url, 16);
-    siteIcon.dataset.url = bm.url;
-  }
-  siteName.textContent = bm.siteName || hostnameOf(bm.url);
   const tagLine = body.querySelector('.tags');
   const names = bm.tagIds.map((id) => state.tagNames.get(id)).filter(Boolean);
   tagLine.textContent = names.map((n) => `#${n}`).join(' ');
   tagLine.title = names.join('、');
-  const time = body.querySelector('time');
-  time.dateTime = new Date(bm.createdAt).toISOString();
-  time.textContent = `登録 ${formatDateTime(bm.createdAt).slice(0, 10)}`;
   const label = linkStatusLabel(state.pending.has(bm.id) ? { state: 'pending' } : state.links.get(bm.id));
   const chip = body.querySelector('.link-status');
   chip.className = `link-status ${label.cls}`;
@@ -231,29 +260,32 @@ function updateCard(card, item) {
   videoEl.hidden = !videoMark;
   videoEl.textContent = videoMark?.text ?? '';
   videoEl.className = `video-chip ${videoMark?.cls ?? ''}`;
-
-  const img = thumbLink.querySelector('img');
-  const thumbKey = `${bm.id}:${bm.thumbKind}:${thumbGeneration.get(bm.id) ?? 0}`;
-  if (card.dataset.thumbFor !== thumbKey) {
-    card.dataset.thumbFor = thumbKey;
-    img.removeAttribute('src');
-    img.className = '';
-    thumbUrlFor(bm.id).then((url) => {
-      if (card.dataset.thumbFor !== thumbKey) return;
-      if (url) {
-        img.className = bm.thumbKind === 'favicon' ? 'icon' : 'cover';
-        img.src = url;
-      } else {
-        img.className = 'icon';
-        img.src = faviconUrl(bm.url, 64);
-      }
-    });
-  }
 }
 
+function createLaterCard(item) {
+  const card = cardSkeleton(item.id, [
+    toolButton('seen', '見た', '見た（あとで見るから外す）'),
+    toolButton('move', 'ブックマークへ', 'ブックマークに移す'),
+    toolButton('dismiss', '×', '×（もう見ない）を付けて外す'),
+  ]);
+  // リンクの確認はブックマークにだけ行うので、空の印を残さない。
+  card.querySelector('.link-status').remove();
+  return card;
+}
+
+function updateLaterCard(card, item) {
+  const entry = state.laterById.get(item.id);
+  if (entry) paintCard(card, entry, { dateLabel: '追加', loadThumb: (id) => state.db.getLaterThumb(id) });
+}
+
+const CARD_KINDS = {
+  bookmark: { create: createBookmarkCard, update: updateBookmarkCard },
+  later: { create: createLaterCard, update: updateLaterCard },
+};
+
 const grid = new VirtualGrid($('grid'), {
-  createCard,
-  updateCard,
+  createCard: (item) => CARD_KINDS[item.kind].create(item),
+  updateCard: (card, item) => CARD_KINDS[item.kind].update(card, item),
   onRemove: () => {},
   onVisible: (visible) => scheduleLinkChecks(visible),
 });
@@ -309,13 +341,27 @@ function enqueueRemainingChecks() {
 
 
 function computeView() {
+  if (state.laterView) return state.later.map((l) => ({ id: l.id, kind: 'later' }));
   return filterBookmarks(state.bookmarks, {
     searchIds: state.searchIds,
     folder: state.selected,
     favOnly: state.favOnly,
     tagIds: state.tagFilter,
     onlyIds: state.videoOnly ? new Set(state.videos.keys()) : null,
-  }).map((b) => ({ id: b.id }));
+  }).map((b) => ({ id: b.id, kind: 'bookmark' }));
+}
+
+// あとで見るはフォルダや絞り込みと組み合わせないので、ブックマークの絞り込みを変えたらブックマークの表示に戻す。
+function leaveLater() {
+  if (!state.laterView) return;
+  state.laterView = false;
+  renderLaterToggle();
+  renderTree();
+}
+
+function renderLaterToggle() {
+  $('later-filter').setAttribute('aria-pressed', String(state.laterView));
+  $('later-count').textContent = String(state.later.length);
 }
 
 function renderView({ resetScroll = false } = {}) {
@@ -323,6 +369,11 @@ function renderView({ resetScroll = false } = {}) {
   grid.setItems(state.view, { resetScroll });
   const empty = $('empty');
   empty.hidden = state.view.length > 0;
+  if (state.laterView) {
+    empty.textContent = 'あとで見るページはありません';
+    setStatus(`${state.view.length.toLocaleString()} 件（あとで見る・新しい順）`);
+    return;
+  }
   if (state.view.length === 0) {
     empty.textContent = state.searchIds
       ? '検索に一致するブックマークはありません'
@@ -361,7 +412,7 @@ function treeRow({ id, name, count, depth = 0, hasChildren = false, folder = nul
   row.tabIndex = 0;
   row.dataset.id = id;
   row.setAttribute('aria-level', String(depth + 1));
-  row.setAttribute('aria-selected', String(state.selected === id));
+  row.setAttribute('aria-selected', String(!state.laterView && state.selected === id));
   if (folder) row.draggable = true;
   if (folder && hasChildren) row.setAttribute('aria-expanded', String(state.expanded.has(id)));
   const twisty = document.createElement('span');
@@ -427,6 +478,7 @@ function renderTree() {
 
 function select(id) {
   state.selected = id;
+  leaveLater();
   clearTimeout(searchTimer);
   if (state.query || state.searchIds || $('search').value) {
     searchSeq++;
@@ -451,12 +503,21 @@ function expandTo(folderId) {
 }
 
 async function reloadData() {
-  const [folders, tags, bookmarks, links] = await Promise.all([
+  const [folders, tags, bookmarks, links, later] = await Promise.all([
     state.db.listFolders(),
     state.db.listTags(),
     state.db.listBookmarks(),
     state.db.listLinkChecks(),
+    state.db.listLater(),
   ]);
+  const previousLater = state.laterById;
+  state.later = later;
+  state.laterById = new Map(later.map((l) => [l.id, l]));
+  for (const [id, old] of previousLater) {
+    const now = state.laterById.get(id);
+    if (!now || now.updatedAt !== old.updatedAt || now.url !== old.url) dropThumb(id);
+  }
+  renderLaterToggle();
   state.folders = folders;
   state.tags = tags.sort(compareTags);
   state.tagNames = new Map(tags.map((t) => [t.id, t.name]));
@@ -829,9 +890,36 @@ $('grid').addEventListener('click', async (event) => {
   const id = button.closest('.card')?.dataset.id;
   if (!id) return;
   // 再描画前の古いカードを押したときに、置き換わった別ページを変えないよう、カードに出ていた URL で照合する。
-  if (button.dataset.action === 'star') await toggleFavorite(id, button.closest('.card').dataset.url);
+  const url = button.closest('.card').dataset.url;
+  if (button.dataset.action === 'star') await toggleFavorite(id, url);
   else if (button.dataset.action === 'edit') openEdit(id);
+  else await runLaterAction(button, id, url);
 });
+
+const LATER_DONE = {
+  seen: () => '見たページを あとで見る から外しました',
+  move: ({ status }) => (status === 'created' ? 'ブックマークに移しました' : '登録済みのページだったので、あとで見る から外しました'),
+  dismiss: () => '×を付けて あとで見る から外しました',
+};
+
+async function runLaterAction(button, id, url) {
+  const run = {
+    seen: () => state.db.removeLater(id, { expectedUrl: url }),
+    move: () => state.db.moveLaterToBookmark(id, { expectedUrl: url }),
+    dismiss: () => sendMessage({ type: 'dismissLater', id, url }),
+  }[button.dataset.action];
+  if (!run) return;
+  button.disabled = true;
+  try {
+    const result = await run();
+    await afterMutation();
+    setStatus(LATER_DONE[button.dataset.action](result));
+  } catch (e) {
+    button.disabled = false;
+    setStatus(`できませんでした: ${e.message}`);
+    await reloadData();
+  }
+}
 
 $('grid').addEventListener('dragstart', (event) => {
   const card = event.target.closest('.card');
@@ -877,12 +965,14 @@ $('tag-filter').addEventListener('click', (event) => {
   const id = event.target.closest('.tag-toggle')?.dataset.id;
   if (!id) return;
   state.tagFilter = state.tagFilter.includes(id) ? state.tagFilter.filter((t) => t !== id) : [...state.tagFilter, id];
+  leaveLater();
   renderTagFilter();
   renderView({ resetScroll: true });
 });
 
 $('tag-filter-clear').addEventListener('click', () => {
   state.tagFilter = [];
+  leaveLater();
   renderTagFilter();
   renderView({ resetScroll: true });
 });
@@ -1074,7 +1164,15 @@ $('new-folder').addEventListener('click', () => {
 
 $('video-filter').addEventListener('click', () => {
   state.videoOnly = !state.videoOnly;
+  leaveLater();
   $('video-filter').setAttribute('aria-pressed', String(state.videoOnly));
+  renderView({ resetScroll: true });
+});
+
+$('later-filter').addEventListener('click', () => {
+  state.laterView = !state.laterView;
+  renderLaterToggle();
+  renderTree();
   renderView({ resetScroll: true });
 });
 
@@ -1107,6 +1205,7 @@ $('setting-video-reset').addEventListener('click', async () => {
 
 $('fav-filter').addEventListener('click', () => {
   state.favOnly = !state.favOnly;
+  leaveLater();
   $('fav-filter').setAttribute('aria-pressed', String(state.favOnly));
   renderView({ resetScroll: true });
 });
@@ -1145,6 +1244,7 @@ $('search').addEventListener('input', () => {
   searchTimer = setTimeout(async () => {
     const query = $('search').value.trim();
     state.query = query;
+    if (query) leaveLater();
     if (!query) {
       searchSeq++;
       state.searchIds = null;
