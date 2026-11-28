@@ -19,7 +19,7 @@
       <button type="button" role="tab" id="tab-videos" data-tab="videos" aria-controls="panel-videos" aria-selected="false" tabindex="-1">動画<span id="video-mark" class="tab-mark" hidden></span></button>
     </div>
 
-    <section id="panel-page" class="tab-panel" role="tabpanel" aria-labelledby="tab-page" aria-live="polite" hidden>
+    <section id="panel-page" class="tab-panel" role="tabpanel" tabindex="0" aria-labelledby="tab-page" aria-live="polite" hidden>
       <header class="page">
         <img id="favicon" alt="" width="16" height="16">
         <div class="page-text">
@@ -48,7 +48,7 @@
       </form>
     </section>
 
-    <section id="panel-bookmarks" class="tab-panel" role="tabpanel" aria-labelledby="tab-bookmarks" hidden>
+    <section id="panel-bookmarks" class="tab-panel" role="tabpanel" tabindex="0" aria-labelledby="tab-bookmarks" hidden>
       <input id="sp-search" type="search" placeholder="タイトル・URL・本文・タグを検索" aria-label="検索" autocomplete="off">
       <div class="filters">
         <select id="sp-folder" aria-label="フォルダで絞り込み"></select>
@@ -60,7 +60,7 @@
       <button type="button" id="sp-more" hidden>さらに表示</button>
     </section>
 
-    <section id="panel-videos" class="tab-panel" role="tabpanel" aria-labelledby="tab-videos" hidden>
+    <section id="panel-videos" class="tab-panel" role="tabpanel" tabindex="0" aria-labelledby="tab-videos" hidden>
       <p id="video-unsupported" class="muted" hidden>このページの動画は保存できません（http/https のページだけ対象です）。</p>
       <div id="video-body" class="video-body">
         <h2 class="section-title">このページで見つかった動画</h2>

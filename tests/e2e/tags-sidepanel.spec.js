@@ -272,6 +272,29 @@ test('サイドパネル：ショートカットで登録してパネルを開�
   await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
 });
 
+test('サイドパネル：書きかけのまま別のタブにいてショートカットで登録しても、書きかけを残して登録の結果を見せる', async ({ context, sw, extensionId, extPage, server }) => {
+  const url = `${server.origin}/og`;
+  const { windowId, tabIds } = await openWindowWith(sw, [url]);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'create');
+  await panel.locator('#title').fill('書きかけの題');
+  await panel.locator('#tab-videos').click();
+  await sw.evaluate(() => {
+    chrome.sidePanel.open = () => Promise.resolve();
+  });
+  await sw.evaluate(async (id) => globalThis.pagemark.onCommand('register-page', await chrome.tabs.get(id)), tabIds[0]);
+  await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('#notice')).toHaveText('登録しました。書きかけの内容は「登録」を押すと重ねて保存します。');
+  await expect(panel.locator('#title')).toHaveValue('書きかけの題');
+  await panel.locator('#submit').click();
+  await expect(panel.locator('#notice')).toContainText('先に登録されていました');
+  await panel.locator('#submit').click();
+  await expect(panel.locator('#notice')).toHaveText('保存しました');
+  const bookmarks = await listBookmarks(extPage);
+  expect(bookmarks).toHaveLength(1);
+  expect(bookmarks[0]).toMatchObject({ title: '書きかけの題', url });
+});
+
 test('ツールバーのアイコンは既定でサイドパネルを開閉し、設定でポップアップに戻せる', async ({ context, sw, extensionId }) => {
   const behavior = () => sw.evaluate(async () => ({
     popup: await chrome.action.getPopup({}),

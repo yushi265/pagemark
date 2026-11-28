@@ -309,7 +309,7 @@ chrome.runtime.onMessage.addListener((message) => {
   reloadTimer = setTimeout(async () => {
     await reloadList();
     if (!editor.isDirty()) await showActiveTab();
-    else await pageVideos.render().catch(() => {});
+    else await Promise.all([editor.showRegisterNoticeOverDraft().catch(() => {}), pageVideos.render().catch(() => {})]);
   }, 100);
 });
 

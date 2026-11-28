@@ -114,6 +114,29 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     return true;
   }
 
+  async function takeRegisterNotice(tabId, bookmarkId) {
+    const raw = await sendMessage({ type: 'takeNotice', tabId });
+    // ショートカット直後に開けなかった場合の知らせが、後で別のページを開いたときに出ないようにする。
+    return raw && raw.bookmarkId === bookmarkId && Date.now() - raw.at < 60_000 ? raw : null;
+  }
+
+  // 書きかけのフォームは描き直すと入力が消えるので、ショートカットで登録されたことだけを知らせる。
+  // 「登録」を押せば、先に登録されていた場合と同じく入力した項目を重ねて保存する。
+  async function showRegisterNoticeOverDraft() {
+    const mySeq = seq;
+    if (!state.page?.supported) return;
+    const bookmark = await db.findBookmarkByUrl(state.page.url);
+    if (!bookmark || mySeq !== seq) return;
+    const notice = await takeRegisterNotice(state.tabId, bookmark.id);
+    if (!notice || mySeq !== seq) return;
+    onRegisterNotice();
+    showNotice(
+      notice.status === 'created'
+        ? '登録しました。書きかけの内容は「登録」を押すと重ねて保存します。'
+        : '登録済みのページです。書きかけの内容はそのまま残しています。',
+    );
+  }
+
   // タブを素早く切り替えると前のタブの読み込みが後から終わることがあるため、最後に始めた表示だけを画面に出す。
   async function show(tabId) {
     const mySeq = lock();
@@ -147,10 +170,8 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     renderVisit(page.visits);
     state.bookmark = page.bookmark;
 
-    const raw = await sendMessage({ type: 'takeNotice', tabId });
+    const notice = await takeRegisterNotice(tabId, page.bookmark?.id);
     if (mySeq !== seq) return;
-    // ショートカット直後に開けなかった場合の知らせが、後で別のページを開いたときに出ないようにする。
-    const notice = raw && raw.bookmarkId === page.bookmark?.id && Date.now() - raw.at < 60_000 ? raw : null;
     if (notice) onRegisterNotice();
     if (notice?.status === 'created') showNotice('登録しました。必要ならフォルダやタイトル、タグを直してください。');
     else if (notice?.status === 'exists' || page.bookmark) showNotice('登録済みのページです。内容を編集できます。');
@@ -270,6 +291,7 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
 
   return {
     show,
+    showRegisterNoticeOverDraft,
     lock,
     isDirty,
     showNotice,
