@@ -1,11 +1,13 @@
 import { exportData, parseExport, importData } from '../lib/transfer.js';
 import { loadSettings, saveSettings } from '../lib/settings.js';
+import { isValidVisitGapDays } from '../lib/visit-gap.js';
 import { BACKUP_STATE_KEY } from '../lib/backup.js';
 import { formatDateTime } from '../lib/badge.js';
 import { loadDismissed } from '../lib/dismissed.js';
 import { sendMessage } from '../lib/messaging.js';
 
 const $ = (id) => document.getElementById(id);
+const GAP_INPUTS = ['setting-gap-week', 'setting-gap-month', 'setting-gap-quarter'];
 
 function stamp(date = new Date()) {
   const p = (n) => String(n).padStart(2, '0');
@@ -88,10 +90,21 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     $('setting-interval').value = String(settings.backupIntervalHours);
     $('setting-keep').value = String(settings.backupKeep);
     $('setting-toolbar').value = settings.toolbarOpens;
+    GAP_INPUTS.forEach((id, i) => {
+      $(id).value = String(settings.visitGapDays[i]);
+      $(id).setCustomValidity('');
+    });
     $('setting-toolbar').disabled = !chrome.sidePanel;
     $('setting-toolbar-note').hidden = Boolean(chrome.sidePanel);
     $('settings-dialog').returnValue = '';
     $('settings-dialog').showModal();
+  });
+  // 順序が逆のまま保存を通すと、読み込み時と同じく黙って既定値に戻ってしまうので、閉じる前に止めて直してもらう。
+  $('setting-visit-gap').addEventListener('input', () => {
+    for (const id of GAP_INPUTS) $(id).setCustomValidity('');
+    if (!GAP_INPUTS.every((id) => $(id).validity.valid)) return;
+    if (isValidVisitGapDays(GAP_INPUTS.map((id) => Number($(id).value)))) return;
+    for (const id of GAP_INPUTS) $(id).setCustomValidity('青・緑・黄の順に大きい日数にしてください');
   });
   $('settings-cancel').addEventListener('click', () => $('settings-dialog').close('cancel'));
   $('settings-dialog').addEventListener('close', async () => {
@@ -102,9 +115,10 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       backupIntervalHours: Number($('setting-interval').value),
       backupKeep: Number($('setting-keep').value),
       toolbarOpens: $('setting-toolbar').value,
+      visitGapDays: GAP_INPUTS.map((id) => Number($(id).value)),
     });
     const opens = saved.toolbarOpens === 'sidepanel' ? 'アイコンでサイドパネル' : 'アイコンでポップアップ';
-    setStatus(`設定を保存しました（${saved.backupIntervalHours} 時間ごと、${saved.backupKeep} 世代、${opens}）`);
+    setStatus(`設定を保存しました（${saved.backupIntervalHours} 時間ごと、${saved.backupKeep} 世代、${opens}、バッジの色の区切り ${saved.visitGapDays.join('・')} 日）`);
   });
 
   $('import').addEventListener('click', () => $('import-file').click());

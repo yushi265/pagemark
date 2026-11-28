@@ -82,18 +82,17 @@ describe('バッジ', () => {
       dismissed: { url: PAGE, title: '記事', at: new Date(2026, 10, 28).getTime() },
     });
     expect(badge.text).toBe('×');
-    expect(badge.color).toBe('#6b7280');
+    expect(badge.colors.background).toBe('#6b7280');
     expect(badge.saved).toBe(true);
     expect(badge.title).toContain('×を付けたページです（2026/11/28 に付けました）');
     expect(badge.title).toContain('登録済み');
   });
 
-  it('×が無ければ、これまでどおり訪問回数と動画を出す', () => {
-    expect(badgeFor({ supported: true, visits, bookmark: null, media: [], dismissed: null })).toMatchObject({ text: '3', color: '#b45309' });
-    expect(badgeFor({ supported: true, visits, bookmark: null, media: [{ status: 'ready' }], dismissed: null })).toMatchObject({
-      text: '▶3',
-      color: '#6d28d9',
-    });
+  it('×が無ければ、訪問表示（前回からの間隔の色）と動画の表示に任せる', () => {
+    const plain = badgeFor({ supported: true, visits, bookmark: null, media: [], dismissed: null }, { now: Date.now() });
+    expect(plain.text).toBe('3');
+    expect(plain.colors.background).not.toBe('#6b7280');
+    expect(badgeFor({ supported: true, visits, bookmark: null, media: [{ status: 'ready' }], dismissed: null }).colors.background).toBe('#6d28d9');
   });
 });
 
@@ -135,7 +134,13 @@ describe('サイトごとの「隠す」', () => {
     const storage = memoryStorage();
     await saveSettings({ backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup' }, storage);
     await setHideDismissedOn('news.example', true, storage);
-    expect(await loadSettings(storage)).toEqual({ backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup', hideDismissedHosts: ['news.example'] });
+    expect(await loadSettings(storage)).toEqual({
+      backupIntervalHours: 72,
+      backupKeep: 3,
+      toolbarOpens: 'popup',
+      visitGapDays: [7, 30, 90],
+      hideDismissedHosts: ['news.example'],
+    });
   });
 
   it('設定を持たない古いファイルは既定（どのサイトでも薄くするだけ）で読む', () => {
@@ -192,5 +197,20 @@ describe('書き出し・読み込み', () => {
     expect(dismissedEntry(added, PAGE).title).toBe('手元');
     expect(Object.keys(added)).toHaveLength(2);
     expect(mergeDismissed(mine, file, 'replace')).toEqual(file);
+  });
+});
+
+describe('content script が読むモジュール', () => {
+  it('ほかのモジュールを静的に import しない（use_dynamic_url で読むと相対 import が固定 ID の URL に解決されて拒まれる）', async () => {
+    const { readFile } = await import('node:fs/promises');
+    const root = new URL('../../extension/', import.meta.url);
+    const manifest = JSON.parse(await readFile(new URL('manifest.json', root), 'utf8'));
+    const files = manifest.web_accessible_resources.flatMap((w) => w.resources).filter((f) => f.endsWith('.js'));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      const source = await readFile(new URL(file, root), 'utf8');
+      expect(source, file).not.toMatch(/^\s*import\s[^(]/m);
+      expect(source, file).not.toMatch(/^\s*export\s.*\sfrom\s/m);
+    }
   });
 });

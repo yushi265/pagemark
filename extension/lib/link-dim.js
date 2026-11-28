@@ -4,6 +4,21 @@
 // 推定がうまく当たらないサイトは、ここにホストごとの指定を足して調整する（ホストはサブドメインも含めて照合する）。
 //   scope: ×リンクを含むこのセレクタの要素を隠す（推定より優先し、広すぎる判定もしない。当たらないリンクは推定に戻る）
 //   hide: false にすると、そのサイトでは「隠す」をオンにしても薄くするだけにとどめる
+const MAX_HIDE_HOSTS = 1000;
+
+export function cleanHost(host) {
+  return typeof host === 'string' ? host.trim().toLowerCase().replace(/\.+$/, '') : '';
+}
+
+// settings の hideDismissedHosts を読む。content script は settings.js（ほかのモジュールを import する）を読めないので、ここに置く。
+export function cleanHideHosts(hosts) {
+  return Array.isArray(hosts) ? [...new Set(hosts.map(cleanHost).filter(Boolean))].slice(0, MAX_HIDE_HOSTS) : [];
+}
+
+export function hidesOnHost(hosts, host) {
+  return cleanHideHosts(hosts).includes(cleanHost(host));
+}
+
 export const SITE_RULES = [
   {
     hosts: ['youtube.com'],

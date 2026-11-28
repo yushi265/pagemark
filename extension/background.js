@@ -158,20 +158,21 @@ async function refreshTab(tabId, options) {
   const seq = (refreshSeq.get(tabId) ?? 0) + 1;
   refreshSeq.set(tabId, seq);
   let state;
+  let settings;
   try {
-    state = await getPageState(tabId, options);
+    [state, settings] = await Promise.all([getPageState(tabId, options), loadSettings()]);
   } catch {
     return;
   }
   // 古い計算結果が新しいナビゲーションの表示を上書きしないよう、最後に始めた更新だけを反映する。
   if (refreshSeq.get(tabId) !== seq) return;
-  const badge = badgeFor(state);
+  const badge = badgeFor(state, { visitGapDays: settings.visitGapDays });
   try {
     await Promise.all([
       chrome.action.setIcon({ tabId, path: badge.saved ? ICONS.saved : ICONS.default }),
       chrome.action.setBadgeText({ tabId, text: badge.text }),
-      chrome.action.setBadgeBackgroundColor({ tabId, color: badge.color }),
-      chrome.action.setBadgeTextColor({ tabId, color: '#ffffff' }),
+      chrome.action.setBadgeBackgroundColor({ tabId, color: badge.colors.background }),
+      chrome.action.setBadgeTextColor({ tabId, color: badge.colors.text }),
       chrome.action.setTitle({ tabId, title: badge.title }),
     ]);
   } catch {
@@ -204,6 +205,7 @@ const videos = createVideoService({
 async function flashBadge(tabId, text, color) {
   try {
     await chrome.action.setBadgeBackgroundColor({ tabId, color });
+    await chrome.action.setBadgeTextColor({ tabId, color: '#ffffff' });
     await chrome.action.setBadgeText({ tabId, text });
   } catch {
     return;
@@ -577,6 +579,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes[SETTINGS_KEY]) {
     scheduleBackup();
     applyToolbarMode();
+    refreshAllTabs({ reuseVisits: true });
   }
 });
 

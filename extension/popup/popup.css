@@ -7,6 +7,8 @@ main { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .page-host, .muted { color: var(--fg-sub); font-size: 12px; }
 .visit { padding: 8px 10px; border-radius: var(--radius); background: var(--bg-sub); font-size: 13px; }
 .visit.seen { border-left: 4px solid var(--warn); }
+.visit-gap { display: block; font-weight: 600; }
+.visit-detail { margin-top: 2px; color: var(--fg-sub); font-size: 12px; }
 .dismiss { display: grid; gap: 6px; }
 .dismissed-note { margin: 0; padding: 8px 10px; border-radius: var(--radius); background: var(--bg-sub); border-left: 4px solid #6b7280; font-size: 13px; }
 #dismiss-toggle[aria-pressed="true"] { background: #6b7280; border-color: #6b7280; color: #fff; }

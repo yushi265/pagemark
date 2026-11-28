@@ -1,6 +1,7 @@
 import { flattenTree } from '../lib/folder-tree.js';
 import { hostnameOf } from '../lib/url.js';
-import { formatDateTime, formatDate } from '../lib/badge.js';
+import { formatDate, formatDateTime } from '../lib/badge.js';
+import { describeVisitGap } from '../lib/visit-gap.js';
 import { linkStatusLabel } from '../lib/link-status.js';
 import { sendMessage, notifyDataChanged } from '../lib/messaging.js';
 import { TagInput } from '../lib/tag-input.js';
@@ -39,13 +40,17 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
   function renderVisit(visits) {
     const el = $('visit');
     el.hidden = false;
+    const gap = document.createElement('strong');
+    gap.className = 'visit-gap';
+    gap.textContent = describeVisitGap(visits, Date.now());
+    const lines = [gap];
     if (visits.count > 0) {
-      el.textContent = `前に ${visits.count} 回見ています（前回 ${formatDateTime(visits.lastVisitTime)}）`;
-      el.classList.add('seen');
-    } else {
-      el.textContent = '初めて見るページです';
-      el.classList.remove('seen');
+      const detail = (text) => Object.assign(document.createElement('div'), { className: 'visit-detail', textContent: text });
+      lines.push(detail(`前に ${visits.count} 回見ています（前回 ${formatDateTime(visits.lastVisitTime)}）`));
+      lines.push(detail(`最初に見た日 ${formatDate(visits.firstVisitTime)}`));
     }
+    el.replaceChildren(...lines);
+    el.classList.toggle('seen', visits.count > 0);
     el.dataset.count = String(visits.count);
   }
 

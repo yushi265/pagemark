@@ -1,14 +1,15 @@
 // 動的 URL で読み込まれたモジュールの相対 import は拡張の固定 ID の URL に解決され、web_accessible_resources の
 // use_dynamic_url に拒まれるので、依存も動的 URL から読み込む。
 const base = `chrome-extension://${chrome.runtime.dynamicId}/lib/`;
-const [{ normalizeUrl }, { SETTINGS_KEY, sanitizeSettings, hidesDismissedOn }, { isDismissedLink, hideScopeFor, siteRuleFor }] = await Promise.all([
+const [{ normalizeUrl }, { isDismissedLink, hideScopeFor, siteRuleFor, hidesOnHost }] = await Promise.all([
   import(`${base}url.js`),
-  import(`${base}settings.js`),
   import(`${base}link-dim.js`),
 ]);
 
 // lib/dismissed.js の DISMISSED_KEY と同じ名前。値は Service Worker が正規化した URL をキーにして書くので、キーだけを使う。
 const DISMISSED_KEY = 'dismissed';
+// lib/settings.js の SETTINGS_KEY と同じ名前。
+const SETTINGS_KEY = 'settings';
 const DIM_ATTR = 'data-pagemark-dismissed';
 const HIDE_ATTR = 'data-pagemark-hidden';
 const REVEAL_ATTR = 'data-pagemark-reveal';
@@ -151,7 +152,7 @@ function renderBadge() {
 // 消された値（newValue なし）も空として読み直すため、変わった項目かどうかはキーの有無で見分ける。
 function apply(values) {
   if (DISMISSED_KEY in values) state.keys = new Set(Object.keys(values[DISMISSED_KEY]?.newValue ?? {}));
-  if (SETTINGS_KEY in values) state.hide = hidesDismissedOn(sanitizeSettings(values[SETTINGS_KEY]?.newValue), location.hostname);
+  if (SETTINGS_KEY in values) state.hide = hidesOnHost(values[SETTINGS_KEY]?.newValue?.hideDismissedHosts, location.hostname);
   observe(state.keys.size > 0);
   rescan();
 }
