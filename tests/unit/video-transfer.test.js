@@ -3,6 +3,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { PagemarkDb } from '../../extension/lib/db.js';
 import { exportData, parseExport, importData } from '../../extension/lib/transfer.js';
 import { runBackup } from '../../extension/lib/backup.js';
+import { videosByBookmark, videoChip, removalPrompt } from '../../extension/lib/video-view.js';
 
 let n = 0;
 let src;
@@ -257,5 +258,81 @@ describe('動画の保存先フォルダ', () => {
     await src.setVideoFolder({ name: 'chosen' });
     await importData(dst, parseExport(await exported(src)), 'add');
     expect(await dst.getVideoFolderHint()).toBeNull();
+  });
+});
+
+describe('動画の記録を履歴から消す', () => {
+  async function backupJson(db) {
+    const saved = [];
+    const downloads = {
+      onChanged: { addListener: () => {}, removeListener: () => {} },
+      download: async (opts) => {
+        saved.push(opts.url);
+        return 1;
+      },
+      search: async () => [{ id: 1, state: 'complete', filename: '/d/pagemark-backup/x.json', byExtensionId: 'EXT', startTime: 's', exists: true }],
+      removeFile: async () => {},
+      erase: async () => {},
+    };
+    const storage = { data: {}, get: async (k) => (k in storage.data ? { [k]: storage.data[k] } : {}), set: async (o) => Object.assign(storage.data, o) };
+    const result = await runBackup({
+      createExport: () => exportData(db),
+      downloads,
+      storage,
+      settings: { backupIntervalHours: 24, backupKeep: 7 },
+      extensionId: 'EXT',
+      downloadTimeoutMs: 10,
+    });
+    expect(result.ok).toBe(true);
+    return JSON.parse(Buffer.from(saved[0].split(',')[1], 'base64').toString('utf8'));
+  }
+
+  const filenamesIn = (json) => json.bookmarks.flatMap((b) => (b.videos ?? []).map((v) => v.filename)).sort();
+
+  it('保存済みと失敗した記録を 1 件ずつ消せ、書き出しにも定期バックアップにも出ない', async () => {
+    const s = await seedVideos(src);
+    await src.deleteVideo(s.toDownloads.id);
+    await src.deleteVideo(s.failed.id);
+    expect((await src.listVideosOfBookmark(s.page.id)).map((v) => v.filename)).toEqual(['four.mp4', 'two.mp4']);
+    expect(filenamesIn(JSON.parse(await exported(src)))).toEqual(['four.mp4', 'two.mp4']);
+    expect(filenamesIn(await backupJson(src))).toEqual(['four.mp4', 'two.mp4']);
+  });
+
+  it('保存の途中の記録は、中止するまで消せない', async () => {
+    const s = await seedVideos(src);
+    await expect(src.deleteVideo(s.running.id)).rejects.toThrow('中止してから');
+    expect(await src.getVideo(s.running.id)).toMatchObject({ status: 'running' });
+    await src.updateVideo(s.running.id, { status: 'cancelled' });
+    await src.deleteVideo(s.running.id);
+    expect(await src.getVideo(s.running.id)).toBeUndefined();
+  });
+
+  it('最後の記録を消すと、カードの印と「動画あり」の絞り込みからそのブックマークが外れる', async () => {
+    const page = await src.addBookmark({ url: PAGE, title: '動画のページ' });
+    const only = await addVideo(src, page, { filename: 'one.mp4', status: 'done', duration: 6 });
+    const bookmarks = new Map([[page.id, page]]);
+    expect(videoChip(videosByBookmark(await src.listVideos(), bookmarks).get(page.id))).toMatchObject({ text: '🎞 0:06' });
+    await src.deleteVideo(only.id);
+    const after = videosByBookmark(await src.listVideos(), bookmarks);
+    expect(after.size).toBe(0);
+    expect(videoChip(after.get(page.id))).toBeNull();
+  });
+});
+
+describe('履歴から消すときの確認', () => {
+  const video = { filename: 'clip.mp4' };
+
+  it('終わった記録では、保存した動画のファイルは消えないと伝える', () => {
+    expect(removalPrompt(video, false)).toEqual({
+      message: '「clip.mp4」を動画の履歴から消します。記録だけを消し、保存した動画のファイルは消えません。',
+      ok: '消す',
+    });
+  });
+
+  it('保存の途中の記録では、中止してから消すと伝える', () => {
+    expect(removalPrompt(video, true)).toEqual({
+      message: '「clip.mp4」の保存を中止して、動画の履歴から消します。書きかけのファイルは残りません。',
+      ok: '中止して消す',
+    });
   });
 });

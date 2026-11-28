@@ -223,7 +223,7 @@ async function saveFirstMedia(sw, tabId) {
   }, tabId);
 }
 
-test('一覧：動画を保存したカードに印が出て「動画あり」で絞り込め、記録を外したりブックマークを消したりしてもファイルは残る', async ({ context, sw, extensionId, extPage, server }) => {
+test('一覧：動画を保存したカードに印が出て「動画あり」で絞り込め、履歴から消したりブックマークを消したりしてもファイルは残る', async ({ context, sw, extensionId, extPage, server }) => {
   await chooseOpfsFolder(extPage);
   const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`, `${server.origin}/article/動画なし`]);
   await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
@@ -248,18 +248,30 @@ test('一覧：動画を保存したカードに印が出て「動画あり」�
   await videoCard.locator('[data-action="edit"]').click();
   await expect(page.locator('#edit-videos .video-row')).toHaveCount(1);
   await expect(page.locator('#edit-videos .video-status')).toContainText('保存済み（フォルダ「chosen」） · 320×180 · 0:06');
-  await page.locator('#edit-videos button', { hasText: '記録を外す' }).click();
+  // 編集ダイアログの上に確認を重ねて出し、やめれば何も消さない。
+  await page.locator('#edit-videos button', { hasText: '履歴から消す' }).click();
+  const confirm = page.locator('dialog.video-confirm');
+  await expect(confirm).toContainText('保存した動画のファイルは消えません');
+  await confirm.locator('button', { hasText: 'やめる' }).click();
+  await expect(confirm).toHaveCount(0);
+  await expect(page.locator('#edit-dialog')).toBeVisible();
+  await expect(page.locator('#edit-videos .video-row')).toHaveCount(1);
+  await page.locator('#edit-videos button', { hasText: '履歴から消す' }).click();
+  await confirm.locator('button', { hasText: '消す' }).click();
   await expect(page.locator('#edit-videos-field')).toBeHidden();
+  await expect(page.locator('#video-count')).toHaveText('0');
   await page.locator('#edit-cancel').click();
   await expect(page.locator('.card')).toHaveCount(0);
   await expect(page.locator('#empty')).toHaveText('動画を保存したブックマークはありません');
+  await page.locator('#video-filter').click();
+  await expect(videoCard.locator('.video-chip')).toBeHidden();
+  expect(await videosInDb(extPage)).toEqual([]);
   const [file] = await opfsFiles(extPage);
   expect(file).toMatch(/\.mp4$/);
 
   // ブックマークを消すと動画の記録も外れるが、保存したファイルは消さない。
   await saveFirstMedia(sw, tabIds[0]);
   await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
-  await page.locator('#video-filter').click();
   await videoCard.locator('[data-action="edit"]').click();
   await page.locator('#edit-delete').click();
   await page.locator('#confirm-ok').click();
@@ -282,6 +294,98 @@ function expirePermission() {
     return 'granted';
   };
 }
+
+test('サイドパネルの「動画」タブで保存済み・失敗した記録を 1 件ずつ履歴から消せ、保存したファイルは残り一覧の印と件数も変わる', async ({ context, sw, extensionId, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  // サイドパネルは開いているタブを映すので、一覧は動画のページとは別のウィンドウに先に開いておく。
+  const list = await openList(context, extensionId);
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
+  const failedId = await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status).sort(), { timeout: 30_000 }).toEqual(['done', 'done']);
+  await extPage.evaluate(async (id) => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const db = await PagemarkDb.open();
+    await db.idb.put('videos', { ...(await db.getVideo(id)), status: 'failed', error: { reason: 'drm' } });
+    db.close();
+  }, failedId);
+  expect(await opfsFiles(extPage)).toHaveLength(2);
+
+  await list.reload();
+  await expect(list.locator('#video-count')).toHaveText('1');
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#tab-videos').click();
+  const rows = panel.locator('#saved-videos .video-row');
+  await expect(rows).toHaveCount(2);
+
+  const failedRow = panel.locator(`#saved-videos [data-video-id="${failedId}"]`);
+  await failedRow.locator('button', { hasText: '履歴から消す' }).click();
+  const confirm = panel.locator('dialog.video-confirm');
+  await expect(confirm).toContainText('記録だけを消し、保存した動画のファイルは消えません。');
+  await panel.screenshot({ path: join(SCREENSHOT_DIR, 'sidepanel-video-remove.png') });
+  await confirm.locator('button', { hasText: '消す' }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.locator('.video-status')).toContainText('保存済み');
+  // 一覧のカードには、残った保存済みの 1 本だけが出る。
+  await expect(list.locator('.card .video-chip')).toHaveText('🎞 0:06');
+
+  await rows.locator('button', { hasText: '履歴から消す' }).click();
+  await confirm.locator('button', { hasText: '消す' }).click();
+  await expect(rows).toHaveCount(0);
+  await expect(panel.locator('#saved-empty')).toBeVisible();
+  await expect(list.locator('#video-count')).toHaveText('0');
+  await expect(list.locator('.card .video-chip')).toBeHidden();
+  expect(await videosInDb(extPage)).toEqual([]);
+  expect(await opfsFiles(extPage)).toHaveLength(2);
+
+  // 消した記録は書き出しにも入らない。
+  const exported = await extPage.evaluate(async () => {
+    const { PagemarkDb } = await import('/lib/db.js');
+    const { exportData } = await import('/lib/transfer.js');
+    const db = await PagemarkDb.open();
+    const { blob } = await exportData(db);
+    db.close();
+    return JSON.parse(await blob.text());
+  });
+  expect(exported.bookmarks).toHaveLength(1);
+  expect(exported.bookmarks[0].videos ?? []).toEqual([]);
+});
+
+test('保存中の動画は「中止して消す」で中止してから履歴から消え、書きかけのファイルを残さない', async ({ context, sw, extensionId, extPage, server }) => {
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/slow`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#tab-videos').click();
+  await panel.locator('#detected button', { hasText: '保存' }).click();
+  await expect(panel.locator('#saved-videos progress')).toHaveCount(1, { timeout: 15_000 });
+
+  await panel.locator('#saved-videos button', { hasText: '履歴から消す' }).click();
+  const confirm = panel.locator('dialog.video-confirm');
+  await expect(confirm).toContainText('保存を中止して、動画の履歴から消します。');
+  // やめれば保存は続く。
+  await confirm.locator('button', { hasText: 'やめる' }).click();
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status)).toEqual(['running']);
+
+  await panel.locator('#saved-videos button', { hasText: '履歴から消す' }).click();
+  await confirm.locator('button', { hasText: '中止して消す' }).click();
+  await expect(panel.locator('#saved-videos .video-row')).toHaveCount(0);
+  await expect(panel.locator('#saved-empty')).toBeVisible();
+  expect(await videosInDb(extPage)).toEqual([]);
+  await expect.poll(() => sw.evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length)).toBe(0);
+  expect(await sw.evaluate(() => chrome.downloads.search({}))).toEqual([]);
+});
+
+test('確認の後に別の画面で保存が始まっていたら、中止に同意していないので消さない', async ({ sw, extPage, server }) => {
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/slow`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const id = await saveFirstMedia(sw, tabIds[0]);
+  const error = await sw.evaluate((vid) => globalThis.pagemark.videos.remove(vid).then(() => null, (e) => e.message), id);
+  expect(error).toBe('保存が始まっていたので消しませんでした。中止してから消してください');
+  expect((await videosInDb(extPage)).map((v) => v.id)).toEqual([id]);
+  await sw.evaluate((vid) => globalThis.pagemark.videos.cancel(vid), id);
+});
 
 test('保存先フォルダの許可が切れたら一覧とサイドパネルで知らせ、ボタン 1 つで許可を出し直すと待っていた保存が進む', async ({ context, sw, extensionId, extPage, server }) => {
   await chooseOpfsFolder(extPage);
@@ -478,7 +582,7 @@ test('読み込んだ動画の記録はファイルの中身だけではやり�
     const db = await PagemarkDb.open();
     const [video] = await db.listVideos();
     db.close();
-    return [...videoRow(video, { forget: true }).querySelectorAll('button')].map((b) => b.textContent);
+    return [...videoRow(video).querySelectorAll('button')].map((b) => b.textContent);
   });
-  expect(buttons).toEqual(['記録を外す']);
+  expect(buttons).toEqual(['履歴から消す']);
 });

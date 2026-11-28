@@ -67,7 +67,7 @@ function button(label, action, extra = '') {
 }
 
 // サイドパネルと一覧の編集ダイアログで、保存した動画の 1 行を同じ形で出す。
-export function videoRow(video, { forget = false } = {}) {
+export function videoRow(video) {
   const li = document.createElement('li');
   li.className = `video-row ${video.status}`;
   li.dataset.videoId = video.id;
@@ -92,8 +92,8 @@ export function videoRow(video, { forget = false } = {}) {
   if (video.status === 'done' && video.dest?.type === 'downloads' && video.downloadId != null) actions.append(button('開く', 'open'), button('フォルダで表示', 'show'));
   if (isActive(video)) actions.append(button('中止', 'cancel'));
   if (canRetry(video)) actions.append(button('やり直す', 'retry'));
-  if (forget && !isActive(video)) actions.append(button('記録を外す', 'forget', 'danger'));
-  if (actions.children.length > 0) li.append(actions);
+  actions.append(button('履歴から消す', 'remove', 'danger'));
+  li.append(actions);
   return li;
 }
 
@@ -107,6 +107,50 @@ export function applyProgress(container, { id, progress }) {
   if (status) status.textContent = `保存中 ${Math.floor(progress * 100)}%`;
 }
 
+export function removalPrompt(video, stopSaving) {
+  return stopSaving
+    ? { message: `「${video.filename}」の保存を中止して、動画の履歴から消します。書きかけのファイルは残りません。`, ok: '中止して消す' }
+    : { message: `「${video.filename}」を動画の履歴から消します。記録だけを消し、保存した動画のファイルは消えません。`, ok: '消す' };
+}
+
+// 一覧では編集ダイアログの上に重ねて出すので、行の中ではなくモーダルのダイアログで聞く（行は保存の進み具合で描き直される）。
+function confirmRemoval(video, stopSaving) {
+  const { message, ok } = removalPrompt(video, stopSaving);
+  const dialog = document.createElement('dialog');
+  dialog.className = 'video-confirm';
+  const form = document.createElement('form');
+  form.method = 'dialog';
+  const title = document.createElement('h2');
+  title.textContent = '履歴から消す';
+  const text = document.createElement('p');
+  text.textContent = message;
+  const actions = document.createElement('div');
+  actions.className = 'video-confirm-actions';
+  const cancel = document.createElement('button');
+  cancel.value = 'cancel';
+  cancel.textContent = 'やめる';
+  const confirm = document.createElement('button');
+  confirm.value = 'ok';
+  confirm.className = 'primary danger-fill';
+  confirm.textContent = ok;
+  actions.append(cancel, confirm);
+  form.append(title, text, actions);
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
+  cancel.focus();
+  return new Promise((resolve) => {
+    dialog.addEventListener(
+      'close',
+      () => {
+        dialog.remove();
+        resolve(dialog.returnValue === 'ok');
+      },
+      { once: true },
+    );
+  });
+}
+
 export async function runVideoAction(action, video, { db }) {
   switch (action) {
     case 'open':
@@ -118,9 +162,11 @@ export async function runVideoAction(action, video, { db }) {
     case 'retry':
       await ensureFolderPermission(db);
       return sendMessage({ type: 'retryVideo', id: video.id });
-    case 'forget':
-      await db.deleteVideo(video.id);
-      return chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
+    case 'remove': {
+      const stopSaving = isActive(video);
+      if (!(await confirmRemoval(video, stopSaving))) return undefined;
+      return sendMessage({ type: 'removeVideo', id: video.id, stopSaving });
+    }
     default:
       throw new Error(`unknown action: ${action}`);
   }
