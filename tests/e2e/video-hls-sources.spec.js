@@ -10,6 +10,8 @@ for (const [path, what] of [
   ['/embed/ref', '別オリジンの iframe の中の再生画面が読み込む'],
   ['/embed/sw+ref', '別オリジンの iframe の中の再生画面が、その Service Worker を通して読み込む'],
   ['/watch/orig', 'CDN が知らないオリジン（拡張）からの要求を断る'],
+  ['/watch/partial', 'Range の要求にはプレイリストの途中までしか返さない'],
+  ['/watch/messy', 'プレイリストの行の書き方が乱れた（BOM・CRLF や CR だけの改行・間のコメントやタグ）'],
 ]) {
   test(`${what} HLS を見つけて保存できる`, async ({ sw, extPage, server }) => {
     await chooseOpfsFolder(extPage);

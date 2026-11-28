@@ -48,12 +48,23 @@ function videoResponse(mode, file, req, counts = new Map()) {
     const c = createCipheriv('aes-128-cbc', VIDEO_KEY, Buffer.from(VIDEO_IV, 'hex'));
     body = Buffer.concat([c.update(body), c.final()]);
   }
+  // messy: 行の書き方が乱れたプレイリスト（マスターは BOM・CRLF・コメント・STREAM-INF と URI の間のタグ、メディアは CR だけの改行）。
+  if (modes.has('messy') && isPlaylist) {
+    const text = body.toString();
+    body = Buffer.from(
+      isMediaPlaylist
+        ? text.replace(/\n/g, '\r')
+        : `\uFEFF${text.replace(/^(#EXT-X-STREAM-INF:.*)$/gm, '$1\n# 画質の説明\n#EXT-X-PROGRAM-DATE-TIME:2026-01-01T00:00:00Z').replace(/\n/g, '\r\n')}`,
+    );
+  }
   // text: プレイリストを text/plain で返す配信。
   const playlistType = modes.has('text') ? 'text/plain; charset=utf-8' : 'application/vnd.apple.mpegurl';
   const type = isPlaylist ? playlistType : name.endsWith('.mp4') || name.endsWith('.m4s') ? 'video/mp4' : 'video/mp2t';
   // slowcheck: 2 回目からのマスターの取得（拡張が中身を確かめに来たとき）を遅らせる。
   const recheck = modes.has('slowcheck') && name === 'master.m3u8' && (counts.get(req.url) ?? 0) > 1;
-  return { status: 200, type, body, delay: (modes.has('slow') && name.endsWith('.ts') ? 1500 : 0) || (recheck ? 3000 : 0) };
+  // partial: Range の要求には、プレイリストの前半だけを 206 で返す（全体の大きさは知らせない）。
+  const partial = modes.has('partial') && isPlaylist && req.headers.range !== undefined;
+  return { status: 200, type, body, partial, delay: (modes.has('slow') && name.endsWith('.ts') ? 1500 : 0) || (recheck ? 3000 : 0) };
 }
 
 // hls.js と同じように、ページのスクリプトがマスターと最高画質のプレイリストを fetch で読み込む。
@@ -71,7 +82,7 @@ const watchPage = (mode) => {
   (async () => {
     ${viaWorker}
     const master = await (await fetch('/media/${mode}/${master}')).text();
-    const variant = master.trim().split('\\n').filter((l) => !l.startsWith('#')).pop();
+    const variant = master.split(/\\r\\n|\\r|\\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).pop();
     await fetch('/media/${mode}/' + variant);
     // 再生画面を開いたことを、同じ URL のまま履歴に書き込むページ。
     if (${JSON.stringify(mode)}.includes('replace')) history.replaceState({ opened: true }, '');
@@ -148,7 +159,8 @@ export async function startServers() {
       const r = videoResponse(mode, rest.join('/'), req, state.counts);
       state.videoRequests.push({ path: p, referer: req.headers.referer ?? null, cookie: req.headers.cookie ?? null });
       if (r.status !== 200) return send(r.status, 'text/plain', 'no');
-      const reply = () => send(200, r.type, r.body, { 'Content-Length': r.body.length });
+      const body = r.partial ? r.body.subarray(0, Math.floor(r.body.length / 2)) : r.body;
+      const reply = () => send(r.partial ? 206 : 200, r.type, body, { 'Content-Length': body.length });
       if (r.delay) {
         const timer = setTimeout(reply, r.delay);
         req.on('close', () => clearTimeout(timer));
