@@ -272,6 +272,32 @@ test('サイドパネル：ショートカットで登録してパネルを開�
   await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
 });
 
+test('サイドパネル：登録より先に描き始めた表示が登録の知らせを受け取っても、登録後の描き直しで結果を見せる', async ({ context, sw, extensionId, server }) => {
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/og`]);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  await panel.locator('#tab-bookmarks').click();
+  // 登録前に問い合わせたページの状態が、登録を終えて知らせを置いた後に届くようにする（描き直しの 100ms の待ちの間）。
+  await panel.evaluate(() => {
+    const original = chrome.runtime.sendMessage.bind(chrome.runtime);
+    globalThis.__held = [];
+    chrome.runtime.sendMessage = (m) => {
+      const answer = original(m);
+      if (m?.type !== 'getPageState' || globalThis.__held.length > 0) return answer;
+      return new Promise((resolve) => globalThis.__held.push(() => resolve(answer)));
+    };
+  });
+  await sw.evaluate(() => {
+    chrome.sidePanel.open = () => Promise.resolve();
+  });
+  await sw.evaluate((id) => chrome.tabs.reload(id), tabIds[0]);
+  await expect.poll(() => panel.evaluate(() => globalThis.__held.length)).toBe(1);
+  await sw.evaluate(async (id) => globalThis.pagemark.onCommand('register-page', await chrome.tabs.get(id)), tabIds[0]);
+  await panel.evaluate(() => globalThis.__held[0]());
+  await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel.locator('#notice')).toHaveText('登録しました。必要ならフォルダやタイトル、タグを直してください。');
+  await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
+});
+
 test('サイドパネル：書きかけのまま別のタブにいてショートカットで登録しても、書きかけを残して登録の結果を見せる', async ({ context, sw, extensionId, extPage, server }) => {
   const url = `${server.origin}/og`;
   const { windowId, tabIds } = await openWindowWith(sw, [url]);
@@ -284,10 +310,9 @@ test('サイドパネル：書きかけのまま別のタブにいてショー�
   });
   await sw.evaluate(async (id) => globalThis.pagemark.onCommand('register-page', await chrome.tabs.get(id)), tabIds[0]);
   await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'true');
-  await expect(panel.locator('#notice')).toHaveText('登録しました。書きかけの内容は「登録」を押すと重ねて保存します。');
+  await expect(panel.locator('#notice')).toHaveText('登録しました。書きかけの内容は「保存」で反映します。');
+  await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
   await expect(panel.locator('#title')).toHaveValue('書きかけの題');
-  await panel.locator('#submit').click();
-  await expect(panel.locator('#notice')).toContainText('先に登録されていました');
   await panel.locator('#submit').click();
   await expect(panel.locator('#notice')).toHaveText('保存しました');
   const bookmarks = await listBookmarks(extPage);

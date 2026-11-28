@@ -115,13 +115,14 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
   }
 
   async function takeRegisterNotice(tabId, bookmarkId) {
-    const raw = await sendMessage({ type: 'takeNotice', tabId });
+    if (!bookmarkId) return null;
+    const raw = await sendMessage({ type: 'takeNotice', tabId, bookmarkId });
     // ショートカット直後に開けなかった場合の知らせが、後で別のページを開いたときに出ないようにする。
-    return raw && raw.bookmarkId === bookmarkId && Date.now() - raw.at < 60_000 ? raw : null;
+    return raw && Date.now() - raw.at < 60_000 ? raw : null;
   }
 
-  // 書きかけのフォームは描き直すと入力が消えるので、ショートカットで登録されたことだけを知らせる。
-  // 「登録」を押せば、先に登録されていた場合と同じく入力した項目を重ねて保存する。
+  // 書きかけのフォームを描き直すと入力が消えるので、登録された内容に書きかけで変えた項目だけを重ね、
+  // 先に登録されていた場合と同じく「保存」で反映できるようにする。
   async function showRegisterNoticeOverDraft() {
     const mySeq = seq;
     if (!state.page?.supported) return;
@@ -130,10 +131,17 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     const notice = await takeRegisterNotice(state.tabId, bookmark.id);
     if (!notice || mySeq !== seq) return;
     onRegisterNotice();
+    if (!state.bookmark) {
+      const fields = currentFields();
+      const createInitial = state.initial;
+      state.bookmark = bookmark;
+      if (!(await renderForm(mySeq))) return;
+      restoreDraft(fields, createInitial);
+    }
     showNotice(
       notice.status === 'created'
-        ? '登録しました。書きかけの内容は「登録」を押すと重ねて保存します。'
-        : '登録済みのページです。書きかけの内容はそのまま残しています。',
+        ? '登録しました。書きかけの内容は「保存」で反映します。'
+        : '登録済みのページです。書きかけの内容は「保存」で反映します。',
     );
   }
 

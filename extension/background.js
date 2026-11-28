@@ -376,6 +376,8 @@ async function handleMessage(message) {
     case 'takeNotice': {
       const key = noticeKey(message.tabId);
       const notice = (await chrome.storage.session.get(key))[key] ?? null;
+      // 登録より先に描き始めた画面は登録前のページで照合するので、ここで消すと登録後の描き直しで出せなくなる。
+      if (!notice || notice.bookmarkId !== message.bookmarkId) return null;
       await chrome.storage.session.remove(key);
       return notice;
     }

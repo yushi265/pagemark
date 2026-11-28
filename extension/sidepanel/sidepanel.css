@@ -11,7 +11,7 @@ main { padding: 12px; gap: 12px; }
 .tabs [role='tab']:hover { background: none; color: var(--fg); }
 .tabs [role='tab'][aria-selected='true'] { border-bottom-color: var(--accent); color: var(--fg); font-weight: 600; }
 .tabs [role='tab']:focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) 60%, transparent); outline-offset: -2px; }
-.tab-mark { padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--accent-fg); font-size: 11px; font-weight: 600; line-height: 16px; }
+.tab-mark { padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 22%, var(--bg)); color: var(--fg); font-size: 11px; font-weight: 600; line-height: 16px; }
 
 .tab-panel:not([hidden]) { display: flex; flex-direction: column; gap: 10px; }
 #panel-bookmarks { gap: 6px; }
