@@ -28,12 +28,51 @@ export class PlaylistError extends Error {
   }
 }
 
+// RFC 8216 の改行は LF か CRLF だが、hls.js などのプレイヤーは CR だけの改行や先頭の BOM も読むので、それに合わせる。
+function meaningfulLines(text) {
+  return String(text)
+    .replace(/^\uFEFF/, '')
+    .split(/\r\n|\r|\n/)
+    .map((line, i) => ({ no: i + 1, text: line.trim() }))
+    .filter((l) => l.text && !(l.text.startsWith('#') && !l.text.startsWith('#EXT')));
+}
+
+const head = (text) => (text.length > 40 ? `${text.slice(0, 40)}…` : text);
+
+// 変数（#EXT-X-DEFINE）を使う URI は、置き換える前に URL として解決すると {$名前} が壊れるので、そのまま渡す。
+const absolute = (uri, baseUrl) => (uri.includes('{$') ? uri : new URL(uri, baseUrl).href);
+
+// Mediabunny は #EXT-X-STREAM-INF の次の行をそのまま画質の URI とみなす。hls.js は間のタグやコメントを飛ばして次の URI を使うので、
+// その読み方に合わせて URI をタグの直後へ寄せる（間にあったタグは URI の後ろに残す）。
+// Mediabunny は相対 URI を URL の規則とは違う独自のつなぎ方で解決し、転送前の URL を基準にもする。画質と音声の URI を
+// 絶対 URL にしておけば、wholePlaylistFetch が覚えた URL と Mediabunny が取りに行く URL が一致する。
+export function normalizePlaylist(text, baseUrl) {
+  const lines = meaningfulLines(text);
+  if (lines[0]?.text !== '#EXTM3U') throw new PlaylistError('HLS のプレイリストではありません');
+  const noUri = (line) => new PlaylistError(`プレイリストの ${line.no} 行目「${head(line.text)}」の後に、画質のプレイリストの URL がありません`);
+  const out = [];
+  let held = null;
+  for (const line of lines) {
+    if (line.text.startsWith('#EXT-X-STREAM-INF:')) {
+      if (held) throw noUri(held.line);
+      held = { line, tags: [] };
+    } else if (held && line.text.startsWith('#')) {
+      held.tags.push(line.text);
+    } else if (held) {
+      out.push(held.line.text, absolute(line.text, baseUrl), ...held.tags);
+      held = null;
+    } else if (line.text.startsWith('#EXT-X-MEDIA:')) {
+      out.push(line.text.replace(/URI="([^"]*)"/, (_, uri) => `URI="${absolute(uri, baseUrl)}"`));
+    } else {
+      out.push(line.text);
+    }
+  }
+  if (held) throw noUri(held.line);
+  return `${out.join('\n')}\n`;
+}
+
 export function parsePlaylist(text, baseUrl) {
-  const lines = String(text)
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  if (lines[0]?.replace(/^﻿/, '') !== '#EXTM3U') throw new PlaylistError('HLS のプレイリストではありません');
+  const lines = normalizePlaylist(text, baseUrl).split('\n').filter(Boolean);
   const resolve = (uri) => new URL(uri, baseUrl).href;
 
   if (lines.some((l) => l.startsWith('#EXT-X-STREAM-INF:'))) {
@@ -44,8 +83,7 @@ export function parsePlaylist(text, baseUrl) {
       const line = lines[i];
       if (line.startsWith('#EXT-X-STREAM-INF:')) {
         const attrs = parseAttributes(tagValue(line, '#EXT-X-STREAM-INF'));
-        const uri = lines.slice(i + 1).find((l) => !l.startsWith('#'));
-        if (!uri) continue;
+        const uri = lines[i + 1];
         const [width, height] = (attrs.RESOLUTION ?? '').split('x').map(Number);
         variants.push({
           url: resolve(uri),
@@ -107,4 +145,30 @@ export function bestVariant(variants) {
     if (!best || v.bandwidth > best.bandwidth || (v.bandwidth === best.bandwidth && area > bestArea)) best = v;
   }
   return best;
+}
+
+// Mediabunny はプレイリストも Range（bytes=0-）で取り、206 の Content-Length などから大きさを決めるので、
+// Range に一部だけを返す配信ではプレイリストが途中で切れる。プレイリストだけは Range を付けずに全体を取り、整えてから渡す。
+export function wholePlaylistFetch(fetchFn, masterUrl) {
+  const playlists = new Set([masterUrl]);
+  return async (input, init = {}) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!playlists.has(url)) return fetchFn(input, init);
+    const headers = new Headers(init.headers);
+    headers.delete('Range');
+    const res = await fetchFn(url, { ...init, headers });
+    if (!res.ok) return res;
+    const base = res.url || url;
+    const text = normalizePlaylist(await res.text(), base);
+    const parsed = parsePlaylist(text, base);
+    if (parsed.type === 'master') {
+      for (const p of [...parsed.variants, ...parsed.renditions]) playlists.add(p.url);
+    }
+    const whole = new Response(text, {
+      status: 200,
+      headers: { 'Content-Type': res.headers.get('Content-Type') ?? 'application/vnd.apple.mpegurl' },
+    });
+    Object.defineProperty(whole, 'url', { value: res.url });
+    return whole;
+  };
 }
