@@ -1,5 +1,5 @@
 import { normalizeUrl, isPrivateHost } from './url.js';
-import { mediaKindOf, isYouTubeUrl, REFUSALS, videoFileName, assertReachable } from './media-policy.js';
+import { mediaKindOf, mightBePlaylist, isYouTubeUrl, REFUSALS, videoFileName, assertReachable } from './media-policy.js';
 import { inspectMedia } from './media-inspect.js';
 import { registerTab, PageChangedError } from './register.js';
 import { canRetry, isActive } from './video-status.js';
@@ -16,9 +16,10 @@ const OFFSCREEN_URL = 'offscreen/video.html';
 const DOWNLOAD_DIR = 'pagemark-video';
 const mediaKey = (tabId) => `media:${tabId}`;
 
-const HLS_FILTER = { urls: ['*://*/*.m3u8*'], types: ['xmlhttprequest', 'other', 'media'] };
-// <video> の読み込みだけなら数は少ないので、URL を問わず受けて Content-Type で判定する。
-const MEDIA_FILTER = { urls: ['<all_urls>'], types: ['media'] };
+const SNIFFED_LIMIT = 500;
+// プレイリストは URL（.m3u8）だけでなく Content-Type や中身でも見分けるので、URL を問わず受ける。
+// 画像やスクリプトなどの読み込みでは起きないよう、fetch・XHR・<video> と種類の分からない要求に限る。
+const MEDIA_FILTER = { urls: ['<all_urls>'], types: ['xmlhttprequest', 'other', 'media'] };
 
 function header(headers, name) {
   return headers?.find((h) => h.name.toLowerCase() === name)?.value ?? null;
@@ -35,6 +36,29 @@ function totalBytes(d) {
 
 function hostOf(url) {
   return new URL(url).hostname;
+}
+
+function originOf(url) {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+}
+
+// ページの Service Worker が取りに行った要求はタブに属さない（tabId が -1）ので、要求元のオリジンを開いているタブに結び付ける。
+// 同じオリジンのタブが複数あるときは、見ている（アクティブな）タブ、次に最後に見たタブとみなす。
+export function pickTab(candidates) {
+  let best = null;
+  for (const t of candidates) {
+    if (!best || (t.active && !best.active) || (t.active === best.active && (t.lastAccessed ?? 0) > (best.lastAccessed ?? 0))) best = t;
+  }
+  return best;
+}
+
+// 拡張自身（Service Worker・offscreen document）や他の拡張の取得は、ページの動画ではない。
+function fromWebPage(initiator) {
+  return /^https?:\/\//.test(initiator ?? '');
 }
 
 function inOrder() {
@@ -163,6 +187,7 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   const inJobs = (fn) => serial('jobs', fn);
   const inCheck = (fn) => serial('check', fn);
   const sentHeaders = new Map();
+  const sniffed = new Set();
 
   function broadcastVideos() {
     chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
@@ -193,17 +218,74 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   }
 
   function rememberHeaders(d) {
-    if (d.tabId < 0) return;
+    if (d.tabId < 0 && !fromWebPage(d.initiator)) return;
     sentHeaders.set(d.requestId, { referer: header(d.requestHeaders, 'referer'), origin: header(d.requestHeaders, 'origin') });
     if (sentHeaders.size > SENT_HEADERS_LIMIT) sentHeaders.delete(sentHeaders.keys().next().value);
   }
 
-  function onResponseStarted(d) {
-    if (d.tabId < 0 || d.statusCode >= 400) return;
-    const kind = mediaKindOf({ url: d.url, type: d.type, contentType: header(d.responseHeaders, 'content-type') });
-    if (!kind) return;
-    const headers = sentHeaders.get(d.requestId) ?? {};
-    inTab(d.tabId, () => addMedia(d.tabId, { url: d.url, kind, bytes: kind === 'mp4' ? totalBytes(d) : null, headers })).catch(() => {});
+  function takeHeaders(requestId) {
+    const headers = sentHeaders.get(requestId) ?? {};
+    sentHeaders.delete(requestId);
+    return headers;
+  }
+
+  // iframe の中の再生画面が自分の Service Worker を通して読み込むこともあるので、トップのページで見つからなければ、
+  // 見ているタブの iframe まで探す。
+  async function tabOfWorkerRequest(initiator) {
+    const tabs = await chrome.tabs.query({});
+    const top = tabs.filter((t) => originOf(t.url) === initiator);
+    if (top.length > 0) return pickTab(top).id;
+    const framed = [];
+    for (const t of tabs.filter((x) => x.active)) {
+      const frames = (await chrome.webNavigation.getAllFrames({ tabId: t.id }).catch(() => null)) ?? [];
+      if (frames.some((f) => originOf(f.url) === initiator)) framed.push(t);
+    }
+    return pickTab(framed)?.id ?? null;
+  }
+
+  async function onResponseStarted(d) {
+    const headers = takeHeaders(d.requestId);
+    if (d.statusCode >= 400) return;
+    if (d.tabId < 0 && !fromWebPage(d.initiator)) return;
+    const contentType = header(d.responseHeaders, 'content-type');
+    const kind = mediaKindOf({ url: d.url, type: d.type, contentType });
+    const bytes = totalBytes(d);
+    const sniff = !kind && mightBePlaylist({ url: d.url, type: d.type, contentType, bytes });
+    if (!kind && !sniff) return;
+    const tabId = d.tabId >= 0 ? d.tabId : await tabOfWorkerRequest(d.initiator);
+    if (tabId == null) return;
+    if (sniff) {
+      if (!firstSniff(tabId, d.url)) return;
+      inCheck(() => confirmPlaylist(tabId, d.url, headers)).catch(() => {});
+      return;
+    }
+    inTab(tabId, () => addMedia(tabId, { url: d.url, kind, bytes: kind === 'mp4' ? bytes : null, headers })).catch(() => {});
+  }
+
+  // 同じ要求が繰り返されても（プレイヤーの再読み込みなど）、中身を確かめに行くのはタブごとに 1 回だけにする。
+  function firstSniff(tabId, url) {
+    const key = `${tabId} ${url}`;
+    if (sniffed.has(key)) return false;
+    sniffed.add(key);
+    if (sniffed.size > SNIFFED_LIMIT) sniffed.delete(sniffed.values().next().value);
+    return true;
+  }
+
+  async function confirmPlaylist(tabId, url, headers) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab?.url) return;
+    let text;
+    try {
+      assertReachable(url, tab.url);
+      ({ text } = await fetchersFor(CHECK_RULE, headers, { pageUrl: tab.url, sourceUrl: url, automatic: true }).fetchText(url));
+    } catch {
+      // 確かな動画と違い「調べられませんでした」とも並べない。取れなかった候補は、ただの API の応答かもしれない。
+      return;
+    } finally {
+      await setRefererRule(CHECK_RULE, []);
+    }
+    if (!/^\uFEFF?#EXTM3U/.test(text.trimStart())) return;
+    await inTab(tabId, () => addMedia(tabId, { url, kind: 'hls', bytes: null, headers }));
   }
 
   async function addMedia(tabId, found) {
@@ -558,10 +640,10 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     return getDb().then((db) => db.updateVideo(id, { progress }));
   }
 
-  chrome.webRequest.onSendHeaders.addListener(rememberHeaders, HLS_FILTER, ['requestHeaders', 'extraHeaders']);
   chrome.webRequest.onSendHeaders.addListener(rememberHeaders, MEDIA_FILTER, ['requestHeaders', 'extraHeaders']);
-  chrome.webRequest.onResponseStarted.addListener(onResponseStarted, HLS_FILTER, ['responseHeaders']);
-  chrome.webRequest.onResponseStarted.addListener(onResponseStarted, MEDIA_FILTER, ['responseHeaders']);
+  chrome.webRequest.onResponseStarted.addListener((d) => {
+    onResponseStarted(d).catch(() => {});
+  }, MEDIA_FILTER, ['responseHeaders']);
   chrome.downloads.onChanged.addListener(onDownloadChanged);
 
   return { mediaFor, forgetTab, save, cancel, remove, retry, resumeWaiting, pump, onFinished, onProgress, setLanBlock };

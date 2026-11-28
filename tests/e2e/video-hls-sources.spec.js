@@ -1,0 +1,38 @@
+import { test, expect, openWindowWith } from './support/fixtures.js';
+import { describeMp4, videosInDb, mediaOf, chooseOpfsFolder, opfsFileBytes, saveFirstMedia } from './support/video.js';
+
+// HLS の配り方・読み込み方が違っても、見つけて最高画質（640×360）と音声の入った mp4 に保存できる。
+for (const [path, what] of [
+  ['/watch/fmp4+ref', 'セグメントが fMP4（CMAF、EXT-X-MAP の初期化セグメント付き）'],
+  ['/watch/noext', 'プレイリストの URL に .m3u8 が付かない'],
+  ['/watch/noext+text', 'プレイリストの URL に .m3u8 が付かず、text/plain で返ってくる'],
+  ['/watch/sw+ref', 'ページの Service Worker を通して読み込む'],
+  ['/embed/ref', '別オリジンの iframe の中の再生画面が読み込む'],
+  ['/embed/sw+ref', '別オリジンの iframe の中の再生画面が、その Service Worker を通して読み込む'],
+  ['/watch/orig', 'CDN が知らないオリジン（拡張）からの要求を断る'],
+]) {
+  test(`${what} HLS を見つけて保存できる`, async ({ sw, extPage, server }) => {
+    await chooseOpfsFolder(extPage);
+    const { tabIds } = await openWindowWith(sw, [`${server.origin}${path}`]);
+    await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => `${m.kind}:${m.status}`), { timeout: 15_000 }).toEqual(['hls:ok']);
+    expect((await mediaOf(sw, tabIds[0]))[0]).toMatchObject({ width: 640, height: 360 });
+    await saveFirstMedia(sw, tabIds[0]);
+    await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
+    const [video] = await videosInDb(extPage);
+    const mp4 = await describeMp4(await opfsFileBytes(extPage, video.filename));
+    expect(mp4).toMatchObject({ width: 640, height: 360, audio: true });
+    expect(mp4.duration).toBeGreaterThan(5.5);
+  });
+}
+
+test('鍵をそのまま配る SAMPLE-AES の HLS は、DRM ではなく未対応の暗号化として理由を出して断る', async ({ sw, server }) => {
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/sample`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.reason), { timeout: 15_000 }).toEqual(['encryption']);
+});
+
+test('プレイリストらしい URL でも、中身が HLS でなければ動画として並べない', async ({ sw, server }) => {
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/plain`, `${server.origin}/fake-playlist`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  await expect.poll(() => server.state.counts.get('/api/playlist') ?? 0).toBeGreaterThan(1);
+  expect(await mediaOf(sw, tabIds[1])).toEqual([]);
+});
