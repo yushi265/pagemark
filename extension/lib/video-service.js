@@ -187,7 +187,8 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   const inJobs = (fn) => serial('jobs', fn);
   const inCheck = (fn) => serial('check', fn);
   const sentHeaders = new Map();
-  const sniffed = new Set();
+  // タブごとの今の文書。中身を確かめている間にページが変わったら、確かめた結果を新しいページに付けない。
+  const documents = new Map();
 
   function broadcastVideos() {
     chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
@@ -203,7 +204,19 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   }
 
   // ページが変わったら、前のページで見つけた動画を一覧から外す。pageKey が null なら必ず外す。
+  function documentOf(tabId) {
+    let doc = documents.get(tabId);
+    if (!doc) {
+      doc = { pageKey: undefined, sniffed: new Set() };
+      documents.set(tabId, doc);
+    }
+    return doc;
+  }
+
   function forgetTab(tabId, pageKey = null) {
+    // 結果を待つ確認より先に新しい文書にするので、順番待ち（inTab）の外で切り替える。
+    if (pageKey === null) documents.delete(tabId);
+    else if (documents.get(tabId)?.pageKey !== pageKey) documents.set(tabId, { pageKey, sniffed: new Set() });
     return inTab(tabId, async () => {
       const list = await readMedia(tabId);
       if (!list || (pageKey !== null && list.pageKey === pageKey)) return;
@@ -255,25 +268,19 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     const tabId = d.tabId >= 0 ? d.tabId : await tabOfWorkerRequest(d.initiator);
     if (tabId == null) return;
     if (sniff) {
-      if (!firstSniff(tabId, d.url)) return;
-      inCheck(() => confirmPlaylist(tabId, d.url, headers)).catch(() => {});
+      const doc = documentOf(tabId);
+      // 同じ要求が繰り返されても（プレイヤーの読み直しなど）、中身を確かめに行くのは文書ごとに 1 回だけにする。
+      if (doc.sniffed.has(d.url) || doc.sniffed.size >= SNIFFED_LIMIT) return;
+      doc.sniffed.add(d.url);
+      inCheck(() => confirmPlaylist(tabId, doc, d.url, headers)).catch(() => {});
       return;
     }
     inTab(tabId, () => addMedia(tabId, { url: d.url, kind, bytes: kind === 'mp4' ? bytes : null, headers })).catch(() => {});
   }
 
-  // 同じ要求が繰り返されても（プレイヤーの再読み込みなど）、中身を確かめに行くのはタブごとに 1 回だけにする。
-  function firstSniff(tabId, url) {
-    const key = `${tabId} ${url}`;
-    if (sniffed.has(key)) return false;
-    sniffed.add(key);
-    if (sniffed.size > SNIFFED_LIMIT) sniffed.delete(sniffed.values().next().value);
-    return true;
-  }
-
-  async function confirmPlaylist(tabId, url, headers) {
+  async function confirmPlaylist(tabId, doc, url, headers) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (!tab?.url) return;
+    if (!tab?.url || documents.get(tabId) !== doc) return;
     let text;
     try {
       assertReachable(url, tab.url);
@@ -285,7 +292,9 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
       await setRefererRule(CHECK_RULE, []);
     }
     if (!/^\uFEFF?#EXTM3U/.test(text.trimStart())) return;
-    await inTab(tabId, () => addMedia(tabId, { url, kind: 'hls', bytes: null, headers }));
+    await inTab(tabId, async () => {
+      if (documents.get(tabId) === doc) await addMedia(tabId, { url, kind: 'hls', bytes: null, headers });
+    });
   }
 
   async function addMedia(tabId, found) {

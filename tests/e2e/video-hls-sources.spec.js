@@ -36,3 +36,19 @@ test('プレイリストらしい URL でも、中身が HLS でなければ動�
   await expect.poll(() => server.state.counts.get('/api/playlist') ?? 0).toBeGreaterThan(1);
   expect(await mediaOf(sw, tabIds[1])).toEqual([]);
 });
+
+test('中身を確かめて見つけたプレイリストは、再読み込みしても見つけ直し、確かめている間にページが変わったら新しいページに付けない', async ({ sw, server }) => {
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/noext+text`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const [before] = await mediaOf(sw, tabIds[0]);
+  await sw.evaluate((id) => chrome.tabs.reload(id), tabIds[0]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.id), { timeout: 15_000 }).not.toContain(before.id);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+
+  await sw.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), { id: tabIds[0], url: `${server.origin}/watch/noext+text+slowcheck` });
+  // ページの取得の後に、拡張が中身を確かめに来た（その応答は遅れて届く）ところで、別のページへ移る。
+  await expect.poll(() => server.state.counts.get('/media/noext+text+slowcheck/master') ?? 0, { timeout: 15_000 }).toBe(2);
+  await sw.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), { id: tabIds[0], url: `${server.origin}/blank` });
+  await new Promise((r) => setTimeout(r, 4000));
+  expect(await mediaOf(sw, tabIds[0])).toEqual([]);
+});

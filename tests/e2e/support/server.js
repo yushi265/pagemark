@@ -12,7 +12,7 @@ const VIDEO_IV = '000102030405060708090a0b0c0d0e0f';
 // tools/gen-video-fixtures.mjs（fMP4 は tools/gen-fmp4-fixtures.mjs）で作った HLS を、配信のしかた（暗号化・Referer の確認・
 // 遅延・DRM・ライブ・入れ物・URL の形）を変えて返す。
 // mode は /media/<mode>/<file> の <mode>。複数の性質は + でつなぐ（例: enc+ref）。
-function videoResponse(mode, file, req) {
+function videoResponse(mode, file, req, counts = new Map()) {
   const modes = new Set(mode.split('+'));
   // 見ていたページ（またはその中の iframe の再生画面）から送られた要求だけに答える CDN。
   if (modes.has('ref') && !/\/(watch|player)\//.test(req.headers.referer ?? '')) return { status: 403 };
@@ -51,7 +51,9 @@ function videoResponse(mode, file, req) {
   // text: プレイリストを text/plain で返す配信。
   const playlistType = modes.has('text') ? 'text/plain; charset=utf-8' : 'application/vnd.apple.mpegurl';
   const type = isPlaylist ? playlistType : name.endsWith('.mp4') || name.endsWith('.m4s') ? 'video/mp4' : 'video/mp2t';
-  return { status: 200, type, body, delay: modes.has('slow') && name.endsWith('.ts') ? 1500 : 0 };
+  // slowcheck: 2 回目からのマスターの取得（拡張が中身を確かめに来たとき）を遅らせる。
+  const recheck = modes.has('slowcheck') && name === 'master.m3u8' && (counts.get(req.url) ?? 0) > 1;
+  return { status: 200, type, body, delay: (modes.has('slow') && name.endsWith('.ts') ? 1500 : 0) || (recheck ? 3000 : 0) };
 }
 
 // hls.js と同じように、ページのスクリプトがマスターと最高画質のプレイリストを fetch で読み込む。
@@ -141,7 +143,7 @@ export async function startServers() {
     }
     if (p.startsWith('/media/')) {
       const [, , mode, ...rest] = p.split('/');
-      const r = videoResponse(mode, rest.join('/'), req);
+      const r = videoResponse(mode, rest.join('/'), req, state.counts);
       state.videoRequests.push({ path: p, referer: req.headers.referer ?? null, cookie: req.headers.cookie ?? null });
       if (r.status !== 200) return send(r.status, 'text/plain', 'no');
       const reply = () => send(200, r.type, r.body, { 'Content-Length': r.body.length });
