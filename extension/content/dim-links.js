@@ -21,6 +21,7 @@ const state = {
   pageKey: null,
   observer: null,
   pending: new Set(),
+  pendingScopes: new Set(),
   timer: 0,
   revealed: false,
   badge: null,
@@ -39,6 +40,16 @@ function checkAnchor(a) {
   if (!state.hide) return;
   const scope = hideScopeFor(a, { ...judge(), rule: siteRuleFor(location.hostname) });
   scope?.setAttribute(HIDE_ATTR, '');
+}
+
+// 一覧の行やカードを使い回すサイトでは、隠した要素の中のリンクが別のページへ差し替わる。
+// リンクの側だけを見直すと、×と関係なくなった行が隠れたまま残る。
+function stillHidden(scope) {
+  const anchors = scope.matches('a[href]') ? [scope, ...scope.querySelectorAll('a[href]')] : scope.querySelectorAll('a[href]');
+  for (const a of anchors) {
+    if (isDismissedLink(a.href, judge()) && hideScopeFor(a, { ...judge(), rule: siteRuleFor(location.hostname) }) === scope) return true;
+  }
+  return false;
 }
 
 function checkTree(node) {
@@ -64,12 +75,16 @@ function flush() {
   // 履歴の書き換えで今のページが変わると、前のページ内リンクの判定がずれるので最初から見直す。
   if (normalizeUrl(location.href) !== state.pageKey) {
     state.pending.clear();
+    state.pendingScopes.clear();
     rescan();
     return;
   }
   const nodes = [...state.pending];
+  const scopes = [...state.pendingScopes];
   state.pending.clear();
+  state.pendingScopes.clear();
   for (const node of nodes) if (node.isConnected) checkTree(node);
+  for (const scope of scopes) if (scope.isConnected && scope.hasAttribute(HIDE_ATTR) && !stillHidden(scope)) scope.removeAttribute(HIDE_ATTR);
   renderBadge();
 }
 
@@ -77,8 +92,10 @@ function onMutations(records) {
   for (const r of records) {
     if (r.type === 'attributes') state.pending.add(r.target);
     else for (const n of r.addedNodes) if (n.nodeType === Node.ELEMENT_NODE) state.pending.add(n);
+    const hidden = (r.type === 'attributes' || r.removedNodes.length > 0) && r.target.closest?.(`[${HIDE_ATTR}]`);
+    if (hidden) state.pendingScopes.add(hidden);
   }
-  if (state.pending.size > 0 && !state.timer) state.timer = setTimeout(flush, BATCH_MS);
+  if ((state.pending.size > 0 || state.pendingScopes.size > 0) && !state.timer) state.timer = setTimeout(flush, BATCH_MS);
 }
 
 function observe(on) {
@@ -91,6 +108,7 @@ function observe(on) {
     clearTimeout(state.timer);
     state.timer = 0;
     state.pending.clear();
+    state.pendingScopes.clear();
   }
 }
 

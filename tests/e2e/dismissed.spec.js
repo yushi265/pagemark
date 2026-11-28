@@ -134,6 +134,25 @@ test.describe('ほかのページのリンク', () => {
     await expect(page.locator('#late-row')).toBeHidden();
     await expect(note.locator('.text')).toHaveText('×で 3 件隠しています');
 
+    // 使い回された行のリンクが×と関係ないページへ差し替わったら、行を隠すのをやめる。
+    await page.evaluate(() => document.querySelector('#late-row a').setAttribute('href', '/article/fresh'));
+    await expect(page.locator('#late-row')).toBeVisible();
+    await expect(note.locator('.text')).toHaveText('×で 2 件隠しています');
+    // 中身ごと入れ替わった行も同じ。
+    await page.evaluate(() => {
+      const li = document.querySelector('#late-row');
+      li.innerHTML = '<a href="/article/gone">また×の記事</a>';
+    });
+    await expect(page.locator('#late-row')).toBeHidden();
+    await page.evaluate(() => {
+      document.querySelector('#late-row').innerHTML = '<a href="/article/other">別の記事</a>';
+    });
+    await expect(page.locator('#late-row')).toBeVisible();
+    await page.evaluate(() => {
+      document.querySelector('#late-row').innerHTML = '<a href="/article/gone?page=2">後から出た記事</a>';
+    });
+    await expect(page.locator('#late-row')).toBeHidden();
+
     await note.locator('button').click();
     await expect(page.locator('#row-gone')).toBeVisible();
     await expect(note.locator('.text')).toHaveText('×の 3 件を表示中');
