@@ -151,7 +151,8 @@ export async function getPageState(tabId, { reuseVisits = false } = {}) {
           if (at === undefined) return visits;
           const kept = stored[priorKey(tabId)];
           if (kept?.key === key && kept.at === at) return kept.visits;
-          await chrome.storage.session.set({ [priorKey(tabId)]: { key, at, visits } });
+          // 読み込みの途中では今回の訪問がまだ履歴に無く、直前の訪問を今回と取り違えることがあるので、読み込みが終わるまでは固めない。
+          if (tab.status === 'complete') await chrome.storage.session.set({ [priorKey(tabId)]: { key, at, visits } });
           return visits;
         });
   const [visits, bookmark, media, dismissed] = await Promise.all([
