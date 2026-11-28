@@ -94,6 +94,7 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       $(id).value = String(settings.visitGapDays[i]);
       $(id).setCustomValidity('');
     });
+    $('setting-clear-visits-message').textContent = '';
     $('setting-toolbar').disabled = !chrome.sidePanel;
     $('setting-toolbar-note').hidden = Boolean(chrome.sidePanel);
     $('settings-dialog').returnValue = '';
@@ -105,6 +106,23 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     if (!GAP_INPUTS.every((id) => $(id).validity.valid)) return;
     if (isValidVisitGapDays(GAP_INPUTS.map((id) => Number($(id).value)))) return;
     for (const id of GAP_INPUTS) $(id).setCustomValidity('青・緑・黄の順に大きい日数にしてください');
+  });
+  $('setting-clear-visits').addEventListener('click', async () => {
+    const ok = await confirmDialog(
+      '訪問の記録を消す',
+      'この拡張が記録した訪問回数と訪問日時をすべて消します。元に戻せません。ブラウザの履歴に残っている訪問は、これからも数えます。',
+      '消す',
+    );
+    if (!ok) return;
+    $('setting-clear-visits').disabled = true;
+    try {
+      await sendMessage({ type: 'clearVisitLog' });
+      $('setting-clear-visits-message').textContent = '訪問の記録を消しました';
+    } catch (e) {
+      $('setting-clear-visits-message').textContent = `訪問の記録を消せませんでした: ${e.message}`;
+    } finally {
+      $('setting-clear-visits').disabled = false;
+    }
   });
   $('settings-cancel').addEventListener('click', () => $('settings-dialog').close('cancel'));
   $('settings-dialog').addEventListener('close', async () => {

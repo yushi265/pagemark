@@ -1,6 +1,7 @@
 import { PagemarkDb } from './lib/db.js';
 import { normalizeUrl } from './lib/url.js';
 import { getPriorVisits } from './lib/visits.js';
+import { createVisitLog } from './lib/visit-log.js';
 import { registerTab, PageChangedError } from './lib/register.js';
 import { badgeFor } from './lib/badge.js';
 import { exportData } from './lib/transfer.js';
@@ -128,6 +129,7 @@ function toggleDismissedPage(page) {
 
 // 登録内容が変わるたびに全タブの履歴を引き直すと重いので、訪問回数はページが変わるまで使い回す。
 const visitsCache = new Map();
+const visitLog = createVisitLog();
 
 export async function getPageState(tabId, { reuseVisits = false } = {}) {
   const tab = await chrome.tabs.get(tabId);
@@ -140,7 +142,7 @@ export async function getPageState(tabId, { reuseVisits = false } = {}) {
       ? Promise.resolve(cached.visits)
       : chrome.storage.session.get(loadKey(tabId)).then((stored) => {
           const load = stored[loadKey(tabId)];
-          return getPriorVisits(chrome.history, tab.url, load?.key === key ? load.at : undefined);
+          return getPriorVisits(chrome.history, tab.url, load?.key === key ? load.at : undefined, visitLog);
         });
   const [visits, bookmark, media, dismissed] = await Promise.all([
     visitsPromise,
@@ -455,6 +457,12 @@ async function handleMessage(message) {
         const next = mergeDismissed(list, parseDismissed(message.list), message.mode);
         return { list: next, result: { count: Object.keys(next).length } };
       });
+    case 'clearVisitLog': {
+      const removed = await visitLog.clear();
+      visitsCache.clear();
+      await refreshAllTabs();
+      return { removed };
+    }
     case 'backupNow':
       return backupNow();
     case 'dataChanged':
