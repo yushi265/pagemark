@@ -1,3 +1,5 @@
+import { DEFAULT_VISIT_GAP_DAYS, isValidVisitGapDays } from './visit-gap.js';
+
 export const SETTINGS_KEY = 'settings';
 
 export const BACKUP_INTERVAL_CHOICES = [6, 12, 24, 72, 168];
@@ -8,6 +10,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   backupIntervalHours: 24,
   backupKeep: 7,
   toolbarOpens: 'sidepanel',
+  visitGapDays: DEFAULT_VISIT_GAP_DAYS,
 });
 
 export function sanitizeSettings(input) {
@@ -17,6 +20,8 @@ export function sanitizeSettings(input) {
   const keep = Number(input?.backupKeep);
   if (Number.isInteger(keep) && keep >= 1 && keep <= 100) s.backupKeep = keep;
   if (TOOLBAR_CHOICES.includes(input?.toolbarOpens)) s.toolbarOpens = input.toolbarOpens;
+  // 1 つだけ直すと他の区切りとの順序が崩れうるので、組として正しくなければ組ごと既定に戻す。
+  s.visitGapDays = isValidVisitGapDays(input?.visitGapDays) ? [...input.visitGapDays] : [...DEFAULT_VISIT_GAP_DAYS];
   return s;
 }
 
