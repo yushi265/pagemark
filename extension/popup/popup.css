@@ -7,6 +7,8 @@ main { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .page-host, .muted { color: var(--fg-sub); font-size: 12px; }
 .visit { padding: 8px 10px; border-radius: var(--radius); background: var(--bg-sub); font-size: 13px; }
 .visit.seen { border-left: 4px solid var(--warn); }
+.visit-gap { display: block; font-weight: 600; }
+.visit-detail { margin-top: 2px; color: var(--fg-sub); font-size: 12px; }
 .notice { margin: 0; color: var(--ok); font-size: 13px; }
 .notice.error { color: var(--danger); }
 form:not([hidden]) { display: flex; flex-direction: column; gap: 8px; }

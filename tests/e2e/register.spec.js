@@ -142,7 +142,12 @@ test.describe('訪問済みバッジ', () => {
 
     const popup = await openPopupFor(context, sw, extensionId, tabId);
     await expect(popup.locator('#visit')).toHaveAttribute('data-count', '2');
+    // 前回の訪問は今日なので、バッジは濃い青に白い文字で、パネルには今回が何回目かと最初に見た日が出る。
+    expect(await sw.evaluate((id) => chrome.action.getBadgeBackgroundColor({ tabId: id }), tabId)).toEqual([30, 58, 138, 255]);
+    expect(await sw.evaluate((id) => chrome.action.getBadgeTextColor({ tabId: id }), tabId)).toEqual([255, 255, 255, 255]);
+    await expect(popup.locator('#visit .visit-gap')).toHaveText('今日見た（3回目）');
     await expect(popup.locator('#visit')).toContainText('前に 2 回見ています（前回 ');
+    await expect(popup.locator('#visit')).toContainText(`最初に見た日 ${new Date().toLocaleDateString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit' })}`);
     await popup.locator('main').screenshot({ path: join(SCREENSHOT_DIR, 'popup-visited.png') });
   });
 
