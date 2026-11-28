@@ -152,6 +152,17 @@ test.describe('ほかのページのリンク', () => {
       document.querySelector('#late-row').innerHTML = '<a href="/article/gone?page=2">後から出た記事</a>';
     });
     await expect(page.locator('#late-row')).toBeHidden();
+    // 隠した行に後からほかのページへのリンクが増えて広すぎる枠になったら、隠すのをやめて薄くするだけにする。
+    await page.evaluate(() => {
+      const li = document.querySelector('#late-row');
+      for (let i = 0; i < 6; i++) li.insertAdjacentHTML('beforeend', ` <a href="/other/late-${i}">他</a>`);
+    });
+    await expect(page.locator('#late-row')).toBeVisible();
+    await expect(page.locator('#late-row a').first()).toHaveAttribute('data-pagemark-dismissed', '');
+    await page.evaluate(() => {
+      document.querySelector('#late-row').innerHTML = '<a href="/article/gone?page=2">後から出た記事</a>';
+    });
+    await expect(page.locator('#late-row')).toBeHidden();
 
     await note.locator('button').click();
     await expect(page.locator('#row-gone')).toBeVisible();

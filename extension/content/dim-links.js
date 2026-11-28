@@ -43,8 +43,8 @@ function checkAnchor(a) {
   scope?.setAttribute(HIDE_ATTR, '');
 }
 
-// 一覧の行やカードを使い回すサイトでは、隠した要素の中のリンクが別のページへ差し替わる。
-// リンクの側だけを見直すと、×と関係なくなった行が隠れたまま残る。
+// 一覧の行やカードを使い回すサイトでは、隠した要素の中のリンクが別のページへ差し替わったり、後から別のリンクが
+// 増えて広すぎる枠になったりする。リンクの側だけを見直すと、×と関係なくなった行が隠れたまま残る。
 function stillHidden(scope) {
   const anchors = scope.matches('a[href]') ? [scope, ...scope.querySelectorAll('a[href]')] : scope.querySelectorAll('a[href]');
   for (const a of anchors) {
@@ -93,7 +93,7 @@ function onMutations(records) {
   for (const r of records) {
     if (r.type === 'attributes') state.pending.add(r.target);
     else for (const n of r.addedNodes) if (n.nodeType === Node.ELEMENT_NODE) state.pending.add(n);
-    const hidden = (r.type === 'attributes' || r.removedNodes.length > 0) && r.target.closest?.(`[${HIDE_ATTR}]`);
+    const hidden = r.target.closest?.(`[${HIDE_ATTR}]`);
     if (hidden) state.pendingScopes.add(hidden);
   }
   if ((state.pending.size > 0 || state.pendingScopes.size > 0) && !state.timer) state.timer = setTimeout(flush, BATCH_MS);
