@@ -55,7 +55,13 @@
         <select id="sp-tag" aria-label="タグで絞り込み"></select>
         <button type="button" id="sp-fav" class="fav-filter" aria-pressed="false" title="お気に入りだけ">★</button>
       </div>
-      <p id="sp-count" class="muted" aria-live="polite"></p>
+      <div class="sp-bar">
+        <p id="sp-count" class="muted" aria-live="polite"></p>
+        <div class="view-toggle" role="group" aria-label="表示の形">
+          <button type="button" id="sp-view-card" aria-pressed="false">カード</button>
+          <button type="button" id="sp-view-list" aria-pressed="false">リスト</button>
+        </div>
+      </div>
       <ul id="sp-list" class="sp-list"></ul>
       <button type="button" id="sp-more" hidden>さらに表示</button>
     </section>
