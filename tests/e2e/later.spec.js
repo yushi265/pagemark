@@ -146,6 +146,15 @@ test('サイドパネル：「このページ」のボタンで足し外しし�
   await expect(toggle).toHaveText('あとで見る');
   await expect(panel.locator('#later-mark')).toHaveText('1');
 
+  // カードの「ブックマークへ」で移すと、「このページ」も登録済みの編集と、外れたボタンに変わる。
+  await toggle.click();
+  await expect(toggle).toHaveText('あとで見る から外す');
+  await panel.locator('#tab-later').click();
+  await panel.locator('#later-list .sp-card', { hasText: 'og ページ' }).locator('.later-move').click();
+  await panel.locator('#tab-page').click();
+  await expect(toggle).toHaveText('あとで見る');
+  await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'edit');
+
   // カードを押すと、パネルではなく今のタブで開く。
   await panel.locator('#tab-later').click();
   await panel.locator('#later-list .sp-card', { hasText: '前に足した記事' }).locator('.sp-thumb').click();

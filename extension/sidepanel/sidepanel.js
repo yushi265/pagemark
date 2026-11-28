@@ -475,8 +475,8 @@ $('later-list').addEventListener('click', async (event) => {
   } catch (e) {
     showLaterNotice(`できませんでした: ${e.message}`, true);
   }
-  // 自分が送った dataChanged は自分には届かないので、移した先のブックマークも自分で読み直す。
-  await Promise.all([reloadList(), reloadLater()]);
+  // 自分が送った dataChanged は自分には届かないので、移した先のブックマークや「このページ」の表示も自分で読み直す。
+  await reloadAll();
   await notifyDataChanged();
 });
 
@@ -510,12 +510,14 @@ chrome.runtime.onMessage.addListener((message) => {
   }
   if (message?.type !== 'dataChanged' || !editor) return;
   clearTimeout(reloadTimer);
-  reloadTimer = setTimeout(async () => {
-    await Promise.all([reloadList(), reloadLater()]);
-    if (!editor.isDirty()) await showActiveTab();
-    else await Promise.all([editor.showRegisterNoticeOverDraft().catch(() => {}), pageVideos.render().catch(() => {}), editor.renderLater().catch(() => {})]);
-  }, 100);
+  reloadTimer = setTimeout(reloadAll, 100);
 });
+
+async function reloadAll() {
+  await Promise.all([reloadList(), reloadLater()]);
+  if (!editor.isDirty()) await showActiveTab();
+  else await Promise.all([editor.showRegisterNoticeOverDraft().catch(() => {}), pageVideos.render().catch(() => {}), editor.renderLater().catch(() => {})]);
+}
 
 chrome.tabs.onActivated.addListener(({ windowId }) => {
   if (editor && windowId === state.windowId) showActiveTab();
