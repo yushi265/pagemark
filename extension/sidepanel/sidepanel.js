@@ -183,13 +183,11 @@ function cardFor(bm) {
   img.loading = 'lazy';
   img.decoding = 'async';
   thumb.append(img);
-  const video = videoChip(state.videos.get(bm.id));
   if (state.videos.has(bm.id)) {
     const mark = document.createElement('span');
-    mark.className = `sp-video ${video?.cls ?? ''}`;
     mark.textContent = '▶';
-    mark.title = video?.text ?? '動画あり';
     mark.setAttribute('aria-label', '動画あり');
+    renderVideoMark(mark, bm.id);
     thumb.append(mark);
   }
   const site = document.createElement('span');
@@ -202,6 +200,12 @@ function cardFor(bm) {
   li.append(link, star);
   cardThumbs.attach(li, img, bm);
   return li;
+}
+
+function renderVideoMark(mark, bookmarkId) {
+  const chip = videoChip(state.videos.get(bookmarkId));
+  mark.className = `sp-video ${chip?.cls ?? ''}`;
+  mark.title = chip?.text ?? '動画あり';
 }
 
 function rowFor(bm) {
@@ -383,6 +387,15 @@ $('open-list').addEventListener('click', async () => {
 let reloadTimer = 0;
 let videosTimer = 0;
 chrome.runtime.onMessage.addListener((message) => {
+  // 進み具合は videosChanged を伴わずに頻繁に届くので、一覧を描き直さずに該当するカードの印だけを書き換える。
+  if (message?.type === 'video:progress') {
+    const video = [...state.videos.values()].flat().find((v) => v.id === message.id);
+    if (!video) return;
+    video.progress = message.progress;
+    const mark = $('sp-list').querySelector(`.sp-card[data-id="${CSS.escape(video.bookmarkId)}"] .sp-video`);
+    if (mark) renderVideoMark(mark, video.bookmarkId);
+    return;
+  }
   if (message?.type === 'videosChanged' && editor) {
     clearTimeout(videosTimer);
     videosTimer = setTimeout(async () => {

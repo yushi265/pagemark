@@ -19,12 +19,13 @@ function sample() {
 }
 
 async function addVideo(extPage, bookmarkId, status) {
-  await extPage.evaluate(async ({ bookmarkId, status }) => {
+  return extPage.evaluate(async ({ bookmarkId, status }) => {
     const { PagemarkDb } = await import('/lib/db.js');
     const db = await PagemarkDb.open();
     const video = await db.addVideo({ bookmarkId, sourceUrl: 'https://cdn.example/a.m3u8', kind: 'hls', filename: 'a.mp4' });
-    await db.idb.put('videos', { ...video, status, progress: 1, duration: 95 });
+    await db.idb.put('videos', { ...video, status, progress: status === 'running' ? 0 : 1, duration: 95 });
     db.close();
+    return video.id;
   }, { bookmarkId, status });
 }
 
@@ -155,6 +156,15 @@ test('サイドパネル：動画のあるページのカードにだけ ▶ の
   await expect(failed).toHaveText('▶');
   await expect(failed).toHaveClass(/failed/);
   await expect(panel.locator('.sp-video')).toHaveCount(2);
+
+  // 保存の進み具合は、一覧を描き直さずに印の文言だけ変わる。
+  const videoId = await addVideo(extPage, ids['インドの旅'], 'running');
+  await extPage.evaluate(() => chrome.runtime.sendMessage({ type: 'videosChanged' }));
+  const running = panel.locator('.sp-card', { hasText: 'インドの旅' }).locator('.sp-video');
+  await expect(running).toHaveAttribute('title', '🎞 保存中 0%');
+  await expect(running).toHaveClass(/active/);
+  await extPage.evaluate((id) => chrome.runtime.sendMessage({ type: 'video:progress', id, progress: 0.42 }), videoId);
+  await expect(running).toHaveAttribute('title', '🎞 保存中 42%');
 });
 
 test('サイドパネル：カードのサムネイルは画面に近づいたものだけ読み、無いものはサイトのアイコンで代わりにする', async ({ context, sw, extensionId, extPage, server }) => {
