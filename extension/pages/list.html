@@ -123,6 +123,15 @@
         </select>
       </label>
       <p class="muted" id="setting-toolbar-note">サイドパネルを使えないブラウザでは、選んでもポップアップで開きます。</p>
+      <fieldset class="field" id="setting-visit-gap">
+        <legend class="field-label">前回の訪問からの日数でバッジの色を変える区切り</legend>
+        <div class="row">
+          <label>青（〜日以内）<input id="setting-gap-week" type="number" min="1" max="3650" step="1" required></label>
+          <label>緑（〜日以内）<input id="setting-gap-month" type="number" min="1" max="3650" step="1" required></label>
+          <label>黄（〜日以内）<input id="setting-gap-quarter" type="number" min="1" max="3650" step="1" required></label>
+        </div>
+        <p class="muted">今日見たページは濃い青、黄の区切りより前は灰色です。日数は青・緑・黄の順に大きくしてください。</p>
+      </fieldset>
       <div class="field">
         <span class="field-label">動画の保存先（変えるとすぐに反映します）</span>
         <div class="row">

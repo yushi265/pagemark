@@ -150,7 +150,7 @@ test('サイドパネル：今のページを登録・タグ付け・星にで�
   // アクティブなのは後から開いた og ページ。
   await expect(panel.locator('#page-title')).toHaveText('og ページ');
   await expect(panel.locator('#form')).toHaveAttribute('data-mode', 'create');
-  await expect(panel.locator('#visit')).toHaveText('初めて見るページです');
+  await expect(panel.locator('#visit')).toHaveText('初めて');
   await panel.locator('#tags .tag-text').fill('スパ');
   await panel.locator('#tags .tag-option', { hasText: 'スパイス' }).click();
   await panel.locator('#tags .tag-text').fill('テスト');
