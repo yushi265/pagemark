@@ -4,7 +4,9 @@ import {
   assertReachable,
   isYouTubeUrl,
   isDrmKey,
+  isUnsupportedKey,
   mediaKindOf,
+  mightBePlaylist,
   hasEncryptedTracks,
   Mp4EncryptionScanner,
   videoFileName,
@@ -14,6 +16,7 @@ import {
 } from '../../extension/lib/media-policy.js';
 import { inspectMedia } from '../../extension/lib/media-inspect.js';
 import { canTransition } from '../../extension/lib/video-status.js';
+import { pickTab } from '../../extension/lib/video-service.js';
 
 const MASTER = `#EXTM3U
 #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="ja",URI="audio/ja.m3u8"
@@ -112,12 +115,16 @@ describe('断る対象', () => {
     for (const u of ['https://notyoutube.com/', 'https://youtube.com.evil.example/', 'not a url']) expect(isYouTubeUrl(u)).toBe(false);
   });
 
-  it('identity の AES-128 だけを DRM でないとみなす', () => {
+  it('鍵をそのまま配る（identity の）暗号化は DRM とみなさず、そのうち AES-128 以外は未対応の暗号化とみなす', () => {
     expect(isDrmKey({ method: 'NONE', keyFormat: 'identity' })).toBe(false);
     expect(isDrmKey({ method: 'AES-128', keyFormat: 'identity' })).toBe(false);
     expect(isDrmKey({ method: 'AES-128', keyFormat: 'com.apple.streamingkeydelivery' })).toBe(true);
-    expect(isDrmKey({ method: 'SAMPLE-AES', keyFormat: 'identity' })).toBe(true);
+    expect(isDrmKey({ method: 'SAMPLE-AES', keyFormat: 'identity' })).toBe(false);
     expect(isDrmKey({ method: 'SAMPLE-AES-CTR', keyFormat: 'urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed' })).toBe(true);
+    expect(isUnsupportedKey({ method: 'SAMPLE-AES', keyFormat: 'identity' })).toBe(true);
+    expect(isUnsupportedKey({ method: 'AES-128', keyFormat: 'identity' })).toBe(false);
+    expect(isUnsupportedKey({ method: 'NONE', keyFormat: 'identity' })).toBe(false);
+    expect(isUnsupportedKey({ method: 'SAMPLE-AES', keyFormat: 'com.apple.streamingkeydelivery' })).toBe(false);
   });
 
   it('暗号化されたトラックや pssh を持つ mp4 を見分ける', () => {
@@ -159,6 +166,30 @@ describe('見つけた要求の種類', () => {
     expect(mediaKindOf({ url: 'https://x/stream?id=1', type: 'media', contentType: 'video/mp4' })).toBe('mp4');
     expect(mediaKindOf({ url: 'https://x/seg-1.mp4', type: 'xmlhttprequest' })).toBe(null);
     expect(mediaKindOf({ url: 'https://x/a.webm', type: 'media', contentType: 'video/webm' })).toBe(null);
+    expect(mediaKindOf({ url: 'https://x/radio/list.m3u', type: 'xmlhttprequest' })).toBe('hls');
+    expect(mediaKindOf({ url: 'https://x/api/stream/42', type: 'xmlhttprequest', contentType: 'Application/X-MpegURL' })).toBe('hls');
+  });
+
+  it('汎用の型で返る、プレイリストらしい URL だけを中身を確かめる候補にする', () => {
+    expect(mightBePlaylist({ url: 'https://x/api/videos/42/playlist', type: 'xmlhttprequest', contentType: 'text/plain' })).toBe(true);
+    expect(mightBePlaylist({ url: 'https://x/v/master?token=1', type: 'other', contentType: 'application/octet-stream' })).toBe(true);
+    expect(mightBePlaylist({ url: 'https://x/get?format=hls', type: 'xmlhttprequest' })).toBe(true);
+    // 型が分かるもの・プレイリストでない拡張子・大きすぎるもの・<video> 以外の種類は候補にしない。
+    expect(mightBePlaylist({ url: 'https://x/api/playlist', type: 'xmlhttprequest', contentType: 'application/json' })).toBe(false);
+    expect(mightBePlaylist({ url: 'https://x/hls/seg-1.ts', type: 'xmlhttprequest', contentType: 'application/octet-stream' })).toBe(false);
+    expect(mightBePlaylist({ url: 'https://x/manifest.mpd', type: 'xmlhttprequest', contentType: 'text/plain' })).toBe(false);
+    expect(mightBePlaylist({ url: 'https://x/playlist', type: 'xmlhttprequest', contentType: 'text/plain', bytes: 10 * 1024 * 1024 })).toBe(false);
+    expect(mightBePlaylist({ url: 'https://x/playlist', type: 'script', contentType: 'text/plain' })).toBe(false);
+    expect(mightBePlaylist({ url: 'https://x/api/videos/42', type: 'xmlhttprequest', contentType: 'text/plain' })).toBe(false);
+  });
+
+  it('タブに属さない（ページの Service Worker の）要求は、同じオリジンのタブのうち見ているもの、次に最後に見たものに結び付ける', () => {
+    expect(pickTab([])).toBe(null);
+    const a = { id: 1, active: false, lastAccessed: 30 };
+    const b = { id: 2, active: true, lastAccessed: 10 };
+    const c = { id: 3, active: false, lastAccessed: 50 };
+    expect(pickTab([a, b, c]).id).toBe(2);
+    expect(pickTab([a, c]).id).toBe(3);
   });
 });
 
@@ -208,6 +239,7 @@ describe('保存する前の調べ', () => {
     // 断ったマスターでも、画質ごとのプレイリストは別の動画として並べないよう、まとめ先として返す。
     expect(session.covers).toContain('https://x/lo/index.m3u8');
     expect(await one(vod().replace('#EXT-X-ENDLIST', ''))).toMatchObject({ ok: false, reason: 'live' });
+    expect(await one(vod('#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin"'))).toMatchObject({ ok: false, reason: 'encryption' });
     expect(await one(vod('#EXT-X-MAP:URI="init.mp4"'), { 'https://x/init.mp4': initSegment('encv') })).toMatchObject({ ok: false, reason: 'drm' });
     expect((await one(vod('#EXT-X-MAP:URI="init.mp4"'), { 'https://x/init.mp4': initSegment('avc1') })).ok).toBe(true);
     // 初期化部分の後ろに暗号化された別の初期化が続いていても、BYTERANGE の範囲だけで判定する。

@@ -120,3 +120,6 @@ for (const [path, b64] of Object.entries(files)) {
   writeFileSync(file, Buffer.from(b64, 'base64'));
   console.log(path, Buffer.from(b64, 'base64').length);
 }
+
+// fMP4（CMAF）の HLS は、いま書き出した MPEG-TS の HLS から作り直す。
+await import('./gen-fmp4-fixtures.mjs');

@@ -4,6 +4,7 @@ export const REFUSALS = Object.freeze({
   youtube: 'YouTube の動画は保存できません',
   drm: '著作権保護（DRM）付きの動画は保存できません',
   live: 'ライブ配信の保存にはまだ対応していません',
+  encryption: 'この暗号化方式（SAMPLE-AES）の動画の保存にはまだ対応していません',
 });
 
 export class UnreachableTargetError extends Error {
@@ -33,12 +34,16 @@ export function isYouTubeUrl(url) {
   return YOUTUBE_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
 }
 
-// AES-128 は KEYFORMAT が identity（鍵をそのまま配る）のときだけ DRM ではない。SAMPLE-AES 系や
-// Widevine・FairPlay・PlayReady などの鍵形式は、方式を問わず DRM として断る。
+// 鍵をそのまま配る（KEYFORMAT が identity の）ときだけ DRM ではない。Widevine・FairPlay・PlayReady などの鍵形式は、
+// 方式を問わず DRM として断る。
 export function isDrmKey({ method, keyFormat }) {
   if (method === 'NONE') return false;
-  if (method === 'AES-128') return keyFormat !== 'identity';
-  return true;
+  return keyFormat !== 'identity';
+}
+
+// DRM ではないが、Mediabunny が復号できない暗号化（identity の SAMPLE-AES など）。DRM と言って断ると誤りになる。
+export function isUnsupportedKey({ method, keyFormat }) {
+  return method !== 'NONE' && method !== 'AES-128' && keyFormat === 'identity';
 }
 
 const HLS_TYPES = ['application/vnd.apple.mpegurl', 'application/x-mpegurl', 'audio/mpegurl', 'audio/x-mpegurl'];
@@ -52,10 +57,36 @@ export function mediaKindOf({ url, type, contentType }) {
   } catch {
     return null;
   }
-  const ct = String(contentType ?? '').split(';')[0].trim().toLowerCase();
-  if (path.endsWith('.m3u8') || HLS_TYPES.includes(ct)) return 'hls';
+  const ct = contentTypeOf(contentType);
+  if (path.endsWith('.m3u8') || path.endsWith('.m3u') || HLS_TYPES.includes(ct)) return 'hls';
   if (type === 'media' && (path.endsWith('.mp4') || path.endsWith('.m4v') || MP4_TYPES.includes(ct))) return 'mp4';
   return null;
+}
+
+function contentTypeOf(value) {
+  return String(value ?? '').split(';')[0].trim().toLowerCase();
+}
+
+const GENERIC_TYPES = ['', 'text/plain', 'application/octet-stream', 'binary/octet-stream'];
+const PLAYLIST_WORDS = /m3u|hls|playlist|manifest|master/;
+const NOT_PLAYLIST_EXT = /\.(js|mjs|json|html?|css|xml|mpd|ts|m4s|m4a|m4v|mp4|aac|mp3|vtt|webvtt|srt|key|bin|png|jpe?g|gif|webp|svg|woff2?)$/;
+const MAX_PLAYLIST_BYTES = 2 * 1024 * 1024;
+
+// プレイリストを text/plain などの汎用の型で、.m3u8 の付かない URL から返す配信がある。URL と型だけでは決められないので、
+// 中身（#EXTM3U）を確かめる候補にする。どの要求でも中身を取りに行かないよう、プレイリストらしい語を含む URL に限る。
+export function mightBePlaylist({ url, type, contentType, bytes = null }) {
+  if (type !== 'xmlhttprequest' && type !== 'other') return false;
+  if (!GENERIC_TYPES.includes(contentTypeOf(contentType))) return false;
+  if (bytes != null && bytes > MAX_PLAYLIST_BYTES) return false;
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  const path = u.pathname.toLowerCase();
+  if (NOT_PLAYLIST_EXT.test(path)) return false;
+  return PLAYLIST_WORDS.test(`${path}${u.search.toLowerCase()}`);
 }
 
 const CONTAINER_BOXES = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl', 'mvex', 'moof', 'traf', 'sinf', 'schi', 'edts']);

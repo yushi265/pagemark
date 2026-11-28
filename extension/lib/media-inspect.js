@@ -1,5 +1,5 @@
 import { parsePlaylist, bestVariant, PlaylistError } from './hls-playlist.js';
-import { isDrmKey, isYouTubeUrl, hasEncryptedTracks } from './media-policy.js';
+import { isDrmKey, isUnsupportedKey, isYouTubeUrl, hasEncryptedTracks } from './media-policy.js';
 
 const hostOf = (url) => new URL(url).hostname;
 
@@ -23,6 +23,7 @@ export async function inspectMedia({ url, kind }, { fetchText, fetchBytes }) {
   const refuse = (reason) => ({ ok: false, reason, covers });
   if (top.type === 'master') {
     if (top.sessionKeys.some(isDrmKey)) return refuse('drm');
+    if (top.sessionKeys.some(isUnsupportedKey)) return refuse('encryption');
     variant = bestVariant(top.variants);
     if (!variant) throw new PlaylistError('プレイリストに画質の一覧がありません');
     const audio = top.renditions.filter((r) => r.type === 'AUDIO' && r.groupId === variant.audioGroup);
@@ -37,6 +38,7 @@ export async function inspectMedia({ url, kind }, { fetchText, fetchBytes }) {
   for (const media of playlists) {
     if (media.type !== 'media') throw new PlaylistError('プレイリストの入れ子が深すぎます');
     if (media.keys.some(isDrmKey)) return refuse('drm');
+    if (media.keys.some(isUnsupportedKey)) return refuse('encryption');
     if (media.live) return refuse('live');
     for (const u of [...media.segmentUrls, ...media.mapUrls, ...media.keys.map((k) => k.url).filter(Boolean)]) hosts.add(hostOf(u));
     // AES-128 のときは初期化セグメントも暗号化されていることがあり、そのままでは中を読めない。
