@@ -299,13 +299,14 @@ describe('予定と設定', () => {
   });
 
   it('設定は既定値（1 日 1 回、7 世代、アイコンでサイドパネル、訪問の区切り 7・30・90 日）で、範囲外の値は既定に戻す', () => {
-    expect(DEFAULT_SETTINGS).toEqual({ backupIntervalHours: 24, backupKeep: 7, toolbarOpens: 'sidepanel', visitGapDays: [7, 30, 90] });
-    expect(sanitizeSettings({ backupIntervalHours: 5, backupKeep: 0, toolbarOpens: 'window', visitGapDays: [-1, 30, 90] })).toEqual(DEFAULT_SETTINGS);
+    expect(DEFAULT_SETTINGS).toEqual({ backupIntervalHours: 24, backupKeep: 7, toolbarOpens: 'sidepanel', visitGapDays: [7, 30, 90], hideDismissedHosts: [] });
+    expect(sanitizeSettings({ backupIntervalHours: 5, backupKeep: 0, toolbarOpens: 'window', visitGapDays: [-1, 30, 90], hideDismissedHosts: 'a.example' })).toEqual(DEFAULT_SETTINGS);
     expect(sanitizeSettings({ backupIntervalHours: 168, backupKeep: 30, toolbarOpens: 'popup', visitGapDays: [3, 14, 60] })).toEqual({
       backupIntervalHours: 168,
       backupKeep: 30,
       toolbarOpens: 'popup',
       visitGapDays: [3, 14, 60],
+      hideDismissedHosts: [],
     });
   });
 

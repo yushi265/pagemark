@@ -38,7 +38,7 @@ test('「今すぐバックアップ」で書き出しと同じ JSON がファ�
   expect((await stat(item.filename)).size).toBeGreaterThan(100);
   const json = JSON.parse(await readFile(item.filename, 'utf8'));
   expect(json.format).toBe('pagemark');
-  expect(json.settings).toEqual({ backupIntervalHours: 24, backupKeep: 7, toolbarOpens: 'sidepanel', visitGapDays: [7, 30, 90] });
+  expect(json.settings).toEqual({ backupIntervalHours: 24, backupKeep: 7, toolbarOpens: 'sidepanel', visitGapDays: [7, 30, 90], hideDismissedHosts: [] });
   expect(json.bookmarks[0]).toMatchObject({ title: 'バックアップ対象', favorite: true, text: '本文' });
   expect(json.bookmarks[0].tags.sort()).toEqual(['控え', '大事'].sort());
   expect(json.tags.map((t) => t.name).sort()).toEqual(['控え', '大事'].sort());

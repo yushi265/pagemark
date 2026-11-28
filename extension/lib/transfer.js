@@ -4,10 +4,12 @@ import { sanitizeSettings } from './settings.js';
 import { cleanTagName, uniqueTagNames } from './tags.js';
 import { sanitizeFileName } from './media-policy.js';
 import { TRANSITIONS, isActive } from './video-status.js';
+import { parseDismissed, dismissedEntries } from './dismissed.js';
 
 export const EXPORT_FORMAT = 'pagemark';
 export const EXPORT_VERSION = 3;
 // 版 1 はタグが、版 2 は動画の記録が無いだけなので、そのまま読める。
+// ×の一覧（dismissed）は版を上げずに足した。版を上げると、×を知らない前の pagemark が新しいファイルを読めなくなる。
 const READABLE_VERSIONS = [1, 2, 3];
 const VIDEO_KINDS = ['hls', 'mp4'];
 
@@ -27,7 +29,7 @@ function base64ToBlob(data, type) {
 }
 
 // 数千件・サムネイル込みを 1 つの文字列や文字列の配列で持つとメモリを圧迫するため、件ごとに Blob にして連ねる（大きな Blob はブラウザがディスクへ逃がせる）。
-export async function exportData(db, { now = Date.now(), settings = null } = {}) {
+export async function exportData(db, { now = Date.now(), settings = null, dismissed = {} } = {}) {
   const { folders, tags, bookmarks } = await db.snapshotIndex();
   const folderName = (await db.getVideoFolder())?.name ?? (await db.getVideoFolderHint())?.name ?? null;
   // タグの ID は読み込み先で名前から引き直すので、ファイルには名前で書く（手で直しても読める）。
@@ -36,6 +38,7 @@ export async function exportData(db, { now = Date.now(), settings = null } = {})
     `{"format":${JSON.stringify(EXPORT_FORMAT)},"version":${EXPORT_VERSION},"exportedAt":${JSON.stringify(new Date(now).toISOString())},`,
     `"settings":${JSON.stringify(settings ? sanitizeSettings(settings) : null)},`,
     `"videoFolder":${JSON.stringify(folderName ? { name: folderName } : null)},`,
+    `"dismissed":${JSON.stringify(dismissedEntries(dismissed))},`,
     `"folders":${JSON.stringify(folders)},`,
     `"tags":${JSON.stringify(tags.map((t) => ({ name: t.name, createdAt: t.createdAt })))},"bookmarks":[`,
   ];
@@ -164,6 +167,7 @@ export function parseExport(json) {
   if (!READABLE_VERSIONS.includes(data.version)) throw new ValidationError(`対応していない版です（version ${data.version}）`);
   if (!Array.isArray(data.folders) || !Array.isArray(data.bookmarks)) throw new ValidationError('ファイルの中身が壊れています');
   if (data.tags !== undefined && !Array.isArray(data.tags)) throw new ValidationError('ファイルの中身が壊れています');
+  if (data.dismissed !== undefined && !Array.isArray(data.dismissed)) throw new ValidationError('ファイルの中身が壊れています');
   const tags = [];
   for (const t of data.tags ?? []) {
     const name = cleanTagName(typeof t?.name === 'string' ? t.name : '');
@@ -228,7 +232,9 @@ export function parseExport(json) {
     entries.push({ record, tags: tagNames, text: truncateUtf8(str(b.text), MAX_TEXT_BYTES), thumb, link, videos });
   }
   const videoFolder = typeof data.videoFolder?.name === 'string' && data.videoFolder.name.trim() ? { name: data.videoFolder.name } : null;
-  return { folders, tags, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null, videoFolder };
+  // ×の一覧を持たない前のファイルは null にして、読み込みで手元の×に触れない（置き換えでも空にしない）。
+  const dismissed = data.dismissed ? parseDismissed(data.dismissed) : null;
+  return { folders, tags, entries, invalid, settings: data.settings ? sanitizeSettings(data.settings) : null, videoFolder, dismissed };
 }
 
 export async function importData(db, parsed, mode) {

@@ -1,0 +1,8 @@
+/* 不透明度だけを変え、リンクの大きさや並びは変えない。 */
+a[data-pagemark-dismissed] {
+  opacity: 0.4 !important;
+}
+
+:root:not([data-pagemark-reveal]) [data-pagemark-hidden] {
+  display: none !important;
+}

@@ -3,6 +3,7 @@ import { loadSettings, saveSettings } from '../lib/settings.js';
 import { isValidVisitGapDays } from '../lib/visit-gap.js';
 import { BACKUP_STATE_KEY } from '../lib/backup.js';
 import { formatDateTime } from '../lib/badge.js';
+import { loadDismissed } from '../lib/dismissed.js';
 import { sendMessage } from '../lib/messaging.js';
 
 const $ = (id) => document.getElementById(id);
@@ -33,7 +34,7 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     $('export').disabled = true;
     setStatus('書き出し中…');
     try {
-      const { blob, count } = await exportData(db, { settings: await loadSettings() });
+      const { blob, count } = await exportData(db, { settings: await loadSettings(), dismissed: await loadDismissed() });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -108,7 +109,9 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
   $('settings-cancel').addEventListener('click', () => $('settings-dialog').close('cancel'));
   $('settings-dialog').addEventListener('close', async () => {
     if ($('settings-dialog').returnValue !== 'save') return;
+    // 画面にない設定（サイトごとの「隠す」など）まで既定値に戻さないよう、今の設定に重ねて保存する。
     const saved = await saveSettings({
+      ...(await loadSettings()),
       backupIntervalHours: Number($('setting-interval').value),
       backupKeep: Number($('setting-keep').value),
       toolbarOpens: $('setting-toolbar').value,
@@ -135,9 +138,10 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
     try {
       setStatus('ファイルを確認中…');
       const parsed = parseExport(await file.text());
+      const dismissedCount = parsed.dismissed ? Object.keys(parsed.dismissed).length : 0;
       const summary = `「${file.name}」: フォルダ ${parsed.folders.length} 個、ブックマーク ${parsed.entries.length} 件${
-        parsed.invalid.length ? `（読めない ${parsed.invalid.length} 件は飛ばします）` : ''
-      }`;
+        dismissedCount ? `、×のページ ${dismissedCount} 件` : ''
+      }${parsed.invalid.length ? `（読めない ${parsed.invalid.length} 件は飛ばします）` : ''}`;
       const mode = await chooseImportMode(summary);
       if (!mode) {
         setStatus('読み込みをやめました');
@@ -154,6 +158,7 @@ export function setupTransfer({ db, setStatus, confirmDialog, afterMutation }) {
       const result = await importData(db, parsed, mode);
       // 追加でファイルの設定まで上書きすると、手元で決めたバックアップの頻度や世代数が黙って変わってしまう。
       if (mode === 'replace' && parsed.settings) await saveSettings(parsed.settings);
+      if (parsed.dismissed) await sendMessage({ type: 'importDismissed', list: Object.values(parsed.dismissed), mode });
       await afterMutation();
       if (result.videos > 0) chrome.runtime.sendMessage({ type: 'videosChanged' }).catch(() => {});
       const notes = [];

@@ -16,9 +16,19 @@ import {
   readBackupState,
 } from './lib/backup.js';
 import { createVideoService } from './lib/video-service.js';
+import {
+  DISMISSED_KEY,
+  loadDismissed,
+  dismissedEntry,
+  toggleDismissed,
+  removeDismissed,
+  mergeDismissed,
+  parseDismissed,
+} from './lib/dismissed.js';
 
 const MENU_REGISTER = 'pagemark-register';
 const MENU_OPEN_LIST = 'pagemark-open-list';
+const MENU_DISMISS = 'pagemark-dismiss';
 const MENU_OPEN_SIDE_PANEL = 'pagemark-open-side-panel';
 const LIST_PAGE = 'pages/list.html';
 const POPUP_PAGE = 'popup/popup.html';
@@ -85,6 +95,37 @@ function recordLoadInOrder(tabId, ...args) {
   return done;
 }
 
+// バッジは全タブを描き直すたびに×の一覧を引くので、変わるまで読み込んだものを使い回す。
+let dismissedCache = null;
+function getDismissed() {
+  dismissedCache ??= loadDismissed().catch((e) => {
+    dismissedCache = null;
+    throw e;
+  });
+  return dismissedCache;
+}
+
+// サイドパネル・一覧・右クリック・ショートカットから同時に書くと、読んでから書くまでの間に他方の変更を消すので、
+// 書き込みはすべてここで 1 つずつ順に流す。
+let dismissedChain = Promise.resolve();
+function updateDismissed(change) {
+  const run = dismissedChain.then(async () => {
+    const list = await loadDismissed();
+    const { list: next, result } = change(list);
+    if (next !== list) await chrome.storage.local.set({ [DISMISSED_KEY]: next });
+    return result;
+  });
+  dismissedChain = run.catch(() => {});
+  return run;
+}
+
+function toggleDismissedPage(page) {
+  return updateDismissed((list) => {
+    const { list: next, entry } = toggleDismissed(list, page);
+    return { list: next, result: { dismissed: Boolean(entry), entry } };
+  });
+}
+
 // 登録内容が変わるたびに全タブの履歴を引き直すと重いので、訪問回数はページが変わるまで使い回す。
 const visitsCache = new Map();
 
@@ -101,9 +142,14 @@ export async function getPageState(tabId, { reuseVisits = false } = {}) {
           const load = stored[loadKey(tabId)];
           return getPriorVisits(chrome.history, tab.url, load?.key === key ? load.at : undefined);
         });
-  const [visits, bookmark, media] = await Promise.all([visitsPromise, db.findBookmarkByUrl(tab.url), videos.mediaFor(tabId, key)]);
+  const [visits, bookmark, media, dismissed] = await Promise.all([
+    visitsPromise,
+    db.findBookmarkByUrl(tab.url),
+    videos.mediaFor(tabId, key),
+    getDismissed(),
+  ]);
   visitsCache.set(tabId, { key, visits });
-  return { supported: true, tabId, url: tab.url, title: tab.title ?? '', key, visits, bookmark, media };
+  return { supported: true, tabId, url: tab.url, title: tab.title ?? '', key, visits, bookmark, media, dismissed: dismissedEntry(dismissed, tab.url) };
 }
 
 const refreshSeq = new Map();
@@ -265,6 +311,16 @@ export async function quickRegister(tab, { sidePanel = null } = {}) {
   }
 }
 
+async function toggleDismissedTab(tab) {
+  const target = tab?.id !== undefined && tab.url ? tab : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+  if (!target) return { status: 'error', message: 'タブが見つかりません' };
+  if (!normalizeUrl(target.url)) {
+    await flashBadge(target.id, '×', '#b91c1c');
+    return { status: 'unsupported' };
+  }
+  return { status: 'ok', ...(await toggleDismissedPage({ url: target.url, title: target.title })) };
+}
+
 // 起き抜けの Service Worker ではウィンドウの種類をまだ知らず、安全のためにパネルを開かない。そのときに何も起きないと
 // 押し損ねたのか分からないので、popup の設定なら popup を、そうでなければ一覧を開く。
 async function openSidePanelFromMenu(tab) {
@@ -284,11 +340,13 @@ async function openSidePanelFromMenu(tab) {
 
 function onCommand(command, tab) {
   if (command === 'register-page') return quickRegister(tab, { sidePanel: toolbarOpens === 'sidepanel' ? openSidePanelIn(tab) : null });
+  if (command === 'toggle-dismissed') return toggleDismissedTab(tab);
   return undefined;
 }
 
 function onMenuClicked(info, tab) {
   if (info.menuItemId === MENU_REGISTER) return quickRegister(tab, { sidePanel: toolbarOpens === 'sidepanel' ? openSidePanelIn(tab) : null });
+  if (info.menuItemId === MENU_DISMISS) return toggleDismissedTab(tab);
   if (info.menuItemId === MENU_OPEN_LIST) return chrome.tabs.create({ url: chrome.runtime.getURL(LIST_PAGE) });
   // ポップアップの設定でも、右クリックからはサイドパネルを開けるようにしておく。
   if (info.menuItemId === MENU_OPEN_SIDE_PANEL) return openSidePanelFromMenu(tab);
@@ -307,7 +365,7 @@ async function scheduleBackup() {
 async function backupDeps() {
   const settings = await loadSettings();
   return {
-    createExport: async () => exportData(await getDb(), { settings }),
+    createExport: async () => exportData(await getDb(), { settings, dismissed: await loadDismissed() }),
     downloads: chrome.downloads,
     storage: chrome.storage.local,
     settings,
@@ -383,6 +441,20 @@ async function handleMessage(message) {
       await chrome.storage.session.remove(key);
       return notice;
     }
+    case 'toggleDismissed': {
+      const tab = await chrome.tabs.get(message.tabId);
+      // 画面を描いてから押すまでにタブが別ページへ移ると、見ていないページに×を付けてしまう。
+      if (message.expectedKey && normalizeUrl(tab.url) !== message.expectedKey) throw new PageChangedError();
+      if (!normalizeUrl(tab.url)) throw new Error('このページには×を付けられません');
+      return toggleDismissedPage({ url: tab.url, title: tab.title });
+    }
+    case 'removeDismissed':
+      return updateDismissed((list) => ({ list: removeDismissed(list, message.key), result: { ok: true } }));
+    case 'importDismissed':
+      return updateDismissed((list) => {
+        const next = mergeDismissed(list, parseDismissed(message.list), message.mode);
+        return { list: next, result: { count: Object.keys(next).length } };
+      });
     case 'backupNow':
       return backupNow();
     case 'dataChanged':
@@ -477,6 +549,7 @@ chrome.contextMenus.onClicked.addListener(onMenuClicked);
 chrome.runtime.onInstalled.addListener(async () => {
   await chrome.contextMenus.removeAll();
   chrome.contextMenus.create({ id: MENU_REGISTER, title: 'このページを pagemark に登録', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
+  chrome.contextMenus.create({ id: MENU_DISMISS, title: 'このページに ×（もう見ない）を付ける・外す', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
   chrome.contextMenus.create({ id: MENU_OPEN_LIST, title: 'pagemark の一覧を開く', contexts: ['action'] });
   if (chrome.sidePanel) chrome.contextMenus.create({ id: MENU_OPEN_SIDE_PANEL, title: 'サイドパネルで開く', contexts: ['action'] });
   await settlePendingBackup();
@@ -499,6 +572,10 @@ chrome.downloads.onChanged.addListener((delta) => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes[DISMISSED_KEY]) {
+    dismissedCache = null;
+    refreshAllTabs({ reuseVisits: true });
+  }
   if (area === 'local' && changes[SETTINGS_KEY]) {
     scheduleBackup();
     applyToolbarMode();

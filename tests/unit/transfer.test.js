@@ -60,7 +60,7 @@ describe('JSON 書き出し・読み込み', () => {
   it('保存状態のすべて（ブックマーク全項目・フォルダ・本文・サムネイル・リンク確認・設定）が往復で一致する', async () => {
     await seed(src);
     await src.addBookmark({ url: 'https://plain.example/', title: '画像なし' });
-    const settings = { backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup', visitGapDays: [3, 14, 60] };
+    const settings = { backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup', visitGapDays: [3, 14, 60], hideDismissedHosts: ['news.example'] };
     const parsed = await roundTrip(settings);
     expect(parsed.settings).toEqual(settings);
     await importData(dst, parsed, 'replace');
@@ -151,7 +151,7 @@ describe('JSON 書き出し・読み込み', () => {
 
   it('訪問の区切りが無い古いファイルの設定は既定の区切りで、壊れた区切りは既定に戻して読む', () => {
     const old = parseExport({ format: 'pagemark', version: 3, folders: [], bookmarks: [], settings: { backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup' } });
-    expect(old.settings).toEqual({ backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup', visitGapDays: [7, 30, 90] });
+    expect(old.settings).toEqual({ backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup', visitGapDays: [7, 30, 90], hideDismissedHosts: [] });
     const broken = parseExport({ format: 'pagemark', version: 3, folders: [], bookmarks: [], settings: { visitGapDays: [30, -7, 'x'] } });
     expect(broken.settings.visitGapDays).toEqual([7, 30, 90]);
   });

@@ -44,6 +44,10 @@
         <button type="button" id="video-filter" class="video-toggle" aria-pressed="false"><span>🎞 動画あり</span><span class="count" id="video-count">0</span></button>
         <p id="video-saving" class="muted" hidden></p>
       </section>
+      <section class="dismissed-section" aria-label="×を付けたページ">
+        <div class="tag-section-head"><span>もう見ない</span></div>
+        <button type="button" id="dismissed-open" class="video-toggle"><span>× を付けたページ</span><span class="count" id="dismissed-count">0</span></button>
+      </section>
     </aside>
     <main id="grid" class="grid" aria-label="ブックマーク">
       <p id="empty" class="empty" hidden></p>
@@ -159,6 +163,19 @@
       </div>
       <p id="tags-message" class="muted" aria-live="polite"></p>
       <ul id="tag-manage-list" class="tag-manage"></ul>
+      <div class="row actions">
+        <span class="spacer"></span>
+        <button type="submit" value="close">閉じる</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="dismissed-dialog" class="dialog dismissed-dialog">
+    <form method="dialog">
+      <h2>× を付けたページ</h2>
+      <p class="muted">ブックマークとは別に覚えています。外すと、そのページへのリンクも元の表示に戻ります。</p>
+      <ul id="dismissed-list" class="dismissed-list"></ul>
+      <p id="dismissed-empty" class="muted" hidden>× を付けたページはありません。</p>
       <div class="row actions">
         <span class="spacer"></span>
         <button type="submit" value="close">閉じる</button>
