@@ -1,35 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { Input, ALL_FORMATS, BufferSource } from 'mediabunny';
 import { join } from 'node:path';
 import { test, expect, openWindowWith, openSidePanel, listBookmarks, openList, SCREENSHOT_DIR } from './support/fixtures.js';
-
-// 保存した mp4 を Mediabunny で読み直し、最高画質（640×360）の映像と音声が入っているかを見る。
-async function describeMp4(bytes) {
-  const input = new Input({ formats: ALL_FORMATS, source: new BufferSource(bytes) });
-  const video = await input.getPrimaryVideoTrack();
-  const audio = await input.getPrimaryAudioTrack();
-  return {
-    format: (await input.getFormat()).name,
-    width: video?.displayWidth,
-    height: video?.displayHeight,
-    audio: Boolean(audio),
-    duration: await input.computeDuration(),
-  };
-}
-
-async function videosInDb(extPage) {
-  return extPage.evaluate(async () => {
-    const { PagemarkDb } = await import('/lib/db.js');
-    const db = await PagemarkDb.open();
-    const list = await db.listVideos();
-    db.close();
-    return list;
-  });
-}
-
-async function mediaOf(sw, tabId) {
-  return sw.evaluate(async (id) => (await globalThis.pagemark.getPageState(id)).media ?? [], tabId);
-}
+import { describeMp4, videosInDb, mediaOf, chooseOpfsFolder, opfsFiles, saveFirstMedia } from './support/video.js';
 
 async function badgeOf(sw, tabId) {
   return sw.evaluate(async (id) => ({ text: await chrome.action.getBadgeText({ tabId: id }), title: await chrome.action.getTitle({ tabId: id }) }), tabId);
@@ -82,7 +54,7 @@ test('AES-128 で暗号化され Referer を確かめる HLS を見つけ、サ�
   expect(mp4.duration).toBeGreaterThan(5.5);
 
   // セグメントと鍵の取得に、ページが送っていた Referer と Cookie が付いている。
-  const fromExtension = server.state.videoRequests.filter((r) => /segment-3-|key\.bin/.test(r.path));
+  const fromExtension = server.state.videoRequests.filter((r) => /^\/media\/enc\+ref\/(segment-3-|key\.bin)/.test(r.path));
   expect(fromExtension.length).toBeGreaterThan(0);
   for (const r of fromExtension) expect(r.referer).toBe(url);
   expect(fromExtension.every((r) => r.cookie === 'session=watch')).toBe(true);
@@ -237,32 +209,6 @@ test('保存を中止すると書きかけのファイルを残さず、止ま�
   const [video] = await videosInDb(extPage);
   expect(video.status).toBe('failed');
 });
-
-async function chooseOpfsFolder(extPage, name = 'chosen') {
-  await extPage.evaluate(async (dirName) => {
-    const { PagemarkDb } = await import('/lib/db.js');
-    const db = await PagemarkDb.open();
-    const root = await navigator.storage.getDirectory();
-    await db.setVideoFolder(await root.getDirectoryHandle(dirName, { create: true }));
-    db.close();
-  }, name);
-}
-
-async function opfsFiles(extPage, name = 'chosen') {
-  return extPage.evaluate(async (dirName) => {
-    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(dirName);
-    const out = [];
-    for await (const [file] of dir.entries()) out.push(file);
-    return out.sort();
-  }, name);
-}
-
-async function saveFirstMedia(sw, tabId) {
-  return sw.evaluate(async (id) => {
-    const { media } = await globalThis.pagemark.getPageState(id);
-    return (await globalThis.pagemark.videos.save({ tabId: id, mediaId: media[0].id })).video.id;
-  }, tabId);
-}
 
 test('一覧：動画を保存したカードに印が出て「動画あり」で絞り込め、履歴から消したりブックマークを消したりしてもファイルは残る', async ({ context, sw, extensionId, extPage, server }) => {
   await chooseOpfsFolder(extPage);

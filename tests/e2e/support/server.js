@@ -9,47 +9,80 @@ const VIDEO_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures'
 export const VIDEO_KEY = Buffer.from('00112233445566778899aabbccddeeff', 'hex');
 const VIDEO_IV = '000102030405060708090a0b0c0d0e0f';
 
-// tools/gen-video-fixtures.mjs で作った HLS を、配信のしかた（暗号化・Referer の確認・遅延・DRM・ライブ）を変えて返す。
+// tools/gen-video-fixtures.mjs（fMP4 は tools/gen-fmp4-fixtures.mjs）で作った HLS を、配信のしかた（暗号化・Referer の確認・
+// 遅延・DRM・ライブ・入れ物・URL の形）を変えて返す。
 // mode は /media/<mode>/<file> の <mode>。複数の性質は + でつなぐ（例: enc+ref）。
 function videoResponse(mode, file, req) {
   const modes = new Set(mode.split('+'));
-  if (modes.has('ref') && !(req.headers.referer ?? '').includes('/watch/')) return { status: 403 };
+  // 見ていたページ（またはその中の iframe の再生画面）から送られた要求だけに答える CDN。
+  if (modes.has('ref') && !/\/(watch|player)\//.test(req.headers.referer ?? '')) return { status: 403 };
+  // 知らないオリジン（拡張など）からの要求を断る CDN。ページと同じオリジンからの要求には Origin が付かない。
+  if (modes.has('orig') && /^chrome-extension:/.test(req.headers.origin ?? '')) return { status: 403 };
   // 動画のつもりの URL が、ログインし直しを求める HTML を 200 で返す。
   if (modes.has('html')) return { status: 200, type: 'text/html', body: Buffer.from('<!doctype html><title>login</title>') };
   if (file === 'key.bin') return { status: 200, type: 'application/octet-stream', body: VIDEO_KEY };
+  // プレイリストの URL に .m3u8 が付かない配信（/media/noext/master など）。
+  const name = modes.has('noext') && !/\.[a-z0-9]+$/.test(file) ? `${file}.m3u8` : file;
+  const hlsDir = join(VIDEO_DIR, modes.has('fmp4') ? 'hls-fmp4' : 'hls');
   // 拡張子は .mp4 でも、中身は MPEG-TS（別形式）を返す。
   const path =
-    file === 'clip.mp4' ? (modes.has('ts') ? join(VIDEO_DIR, 'hls', 'segment-3-1.ts') : join(VIDEO_DIR, file)) : join(VIDEO_DIR, 'hls', basename(file));
+    name === 'clip.mp4' ? (modes.has('ts') ? join(VIDEO_DIR, 'hls', 'segment-3-1.ts') : join(VIDEO_DIR, name)) : join(hlsDir, basename(name));
   if (!existsSync(path)) return { status: 404 };
   let body = readFileSync(path);
-  const isMediaPlaylist = file.endsWith('.m3u8') && file !== 'master.m3u8';
+  const isPlaylist = name.endsWith('.m3u8');
+  const isMediaPlaylist = isPlaylist && name !== 'master.m3u8';
   // 2 つの画質の BANDWIDTH を同じにする（どちらを選ぶかを帯域だけでは決められない）。
-  if (modes.has('nores') && file === 'master.m3u8') body = Buffer.from(body.toString().replace(/,RESOLUTION=\d+x\d+/g, ''));
-  if (modes.has('tie') && file === 'master.m3u8') body = Buffer.from(body.toString().replace(/BANDWIDTH=\d+/g, 'BANDWIDTH=500000'));
+  if (modes.has('nores') && name === 'master.m3u8') body = Buffer.from(body.toString().replace(/,RESOLUTION=\d+x\d+/g, ''));
+  if (modes.has('tie') && name === 'master.m3u8') body = Buffer.from(body.toString().replace(/BANDWIDTH=\d+/g, 'BANDWIDTH=500000'));
+  if (modes.has('noext') && isPlaylist) body = Buffer.from(body.toString().replace(/(playlist-\d+)\.m3u8/g, '$1'));
   if (isMediaPlaylist) {
     let text = body.toString();
     if (modes.has('enc')) text = text.replace('#EXT-X-INDEPENDENT-SEGMENTS', `#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-KEY:METHOD=AES-128,URI="key.bin",IV=0x${VIDEO_IV}`);
     if (modes.has('drm')) text = text.replace('#EXT-X-INDEPENDENT-SEGMENTS', '#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"');
+    // 鍵をそのまま配る（DRM ではない）SAMPLE-AES。
+    if (modes.has('sample')) text = text.replace('#EXT-X-INDEPENDENT-SEGMENTS', '#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0x' + VIDEO_IV);
     if (modes.has('live')) text = text.replace('#EXT-X-PLAYLIST-TYPE:VOD\n', '').replace('#EXT-X-ENDLIST', '');
     body = Buffer.from(text);
   }
-  if (modes.has('enc') && file.endsWith('.ts')) {
+  if (modes.has('enc') && name.endsWith('.ts')) {
     const c = createCipheriv('aes-128-cbc', VIDEO_KEY, Buffer.from(VIDEO_IV, 'hex'));
     body = Buffer.concat([c.update(body), c.final()]);
   }
-  const type = file.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : file.endsWith('.mp4') ? 'video/mp4' : 'video/mp2t';
-  return { status: 200, type, body, delay: modes.has('slow') && file.endsWith('.ts') ? 1500 : 0 };
+  // text: プレイリストを text/plain で返す配信。
+  const playlistType = modes.has('text') ? 'text/plain; charset=utf-8' : 'application/vnd.apple.mpegurl';
+  const type = isPlaylist ? playlistType : name.endsWith('.mp4') || name.endsWith('.m4s') ? 'video/mp4' : 'video/mp2t';
+  return { status: 200, type, body, delay: modes.has('slow') && name.endsWith('.ts') ? 1500 : 0 };
 }
 
 // hls.js と同じように、ページのスクリプトがマスターと最高画質のプレイリストを fetch で読み込む。
-const watchPage = (mode) => `<script>
+// sw のときは、ページの Service Worker を通して読み込む（拡張からはタブに属さない要求に見える）。
+const watchPage = (mode) => {
+  const modes = new Set(mode.split('+'));
+  const master = modes.has('noext') ? 'master' : 'master.m3u8';
+  const viaWorker = modes.has('sw')
+    ? `if (!navigator.serviceWorker.controller) {
+        await navigator.serviceWorker.register('/sw.js');
+        await new Promise((r) => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }));
+      }`
+    : '';
+  return `<script>
   (async () => {
-    const master = await (await fetch('/media/${mode}/master.m3u8')).text();
+    ${viaWorker}
+    const master = await (await fetch('/media/${mode}/${master}')).text();
     const variant = master.trim().split('\\n').filter((l) => !l.startsWith('#')).pop();
     await fetch('/media/${mode}/' + variant);
     document.title = 'loaded ${mode}';
   })();
 </script>`;
+};
+
+// ページへの要求を、ページの代わりに取りに行くだけの Service Worker。
+const SERVICE_WORKER = `
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => {
+  if (new URL(e.request.url).pathname.startsWith('/media/')) e.respondWith(fetch(e.request));
+});`;
 
 export const COLORS = {
   og: [220, 40, 40],
@@ -118,6 +151,18 @@ export async function startServers() {
         return undefined;
       }
       return reply();
+    }
+    if (p === '/sw.js') return send(200, 'text/javascript', SERVICE_WORKER);
+    // URL はプレイリストらしいが、中身は JSON の API（text/plain で返す）。
+    if (p === '/api/playlist') return send(200, 'text/plain', JSON.stringify({ items: [] }));
+    if (p === '/fake-playlist') return page('API', '', "<script>fetch('/api/playlist').then(() => (document.title = 'loaded'));</script>");
+    // 別オリジン（localhost）の iframe の中の再生画面が動画を読み込む。
+    if (p.startsWith('/embed/')) {
+      const port = new URL(`http://${req.headers.host}`).port;
+      return page('埋め込みの動画', '', `<iframe src="http://localhost:${port}/player/${p.slice(7)}" width="640" height="360"></iframe>`);
+    }
+    if (p.startsWith('/player/')) {
+      return send(200, 'text/html; charset=utf-8', html('再生画面', '', watchPage(p.slice(8))), { 'Set-Cookie': 'session=watch; Path=/' });
     }
     if (p.startsWith('/watch/')) {
       const mode = p.slice(7);
