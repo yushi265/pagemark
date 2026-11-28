@@ -5,7 +5,9 @@ import { flattenTree } from '../lib/folder-tree.js';
 import { compareTags } from '../lib/tags.js';
 import { hostnameOf, normalizeUrl } from '../lib/url.js';
 import { notifyDataChanged } from '../lib/messaging.js';
+import { videosByBookmark, videoChip } from '../lib/video-view.js';
 import { createPageVideos } from './page-videos.js';
+import { createCardThumbs } from './card-thumbs.js';
 
 const $ = (id) => document.getElementById(id);
 const LIST_URL = chrome.runtime.getURL('pages/list.html');
@@ -26,10 +28,13 @@ const state = {
   searchIds: null,
   limit: PAGE_SIZE,
   currentKey: null,
+  videos: new Map(),
+  view: 'card',
 };
 
 let editor;
 let pageVideos;
+let cardThumbs;
 
 const TABS = ['page', 'bookmarks', 'videos'];
 const TAB_KEY = 'pagemark.sidepanelTab';
@@ -63,11 +68,31 @@ $('tabs').addEventListener('keydown', (event) => {
   selectTab(TABS[(next + TABS.length) % TABS.length], { focus: true });
 });
 
-function faviconUrl(pageUrl) {
+function faviconUrl(pageUrl, size = 16) {
   const url = new URL(chrome.runtime.getURL('/_favicon/'));
   url.searchParams.set('pageUrl', pageUrl);
-  url.searchParams.set('size', '16');
+  url.searchParams.set('size', String(size));
   return url.href;
+}
+
+const VIEWS = ['card', 'list'];
+const VIEW_KEY = 'pagemark.sidepanelBookmarkView';
+
+function selectView(view) {
+  state.view = view;
+  $('sp-list').dataset.view = view;
+  for (const v of VIEWS) $(`sp-view-${v}`).setAttribute('aria-pressed', String(v === view));
+  localStorage.setItem(VIEW_KEY, view);
+}
+
+selectView(VIEWS.includes(localStorage.getItem(VIEW_KEY)) ? localStorage.getItem(VIEW_KEY) : 'card');
+
+for (const v of VIEWS) {
+  $(`sp-view-${v}`).addEventListener('click', () => {
+    if (state.view === v) return;
+    selectView(v);
+    if (state.db) renderList();
+  });
 }
 
 // E2E テストではサイドパネルを通常のタブとして開くため、追う対象のウィンドウを URL で渡せるようにしている。
@@ -113,18 +138,12 @@ function renderFilters() {
   $('sp-fav').setAttribute('aria-pressed', String(state.favOnly));
 }
 
-function itemFor(bm) {
+function itemShell(bm, cls) {
   const li = document.createElement('li');
-  li.className = 'sp-item';
+  li.className = cls;
   li.dataset.id = bm.id;
   li.dataset.url = bm.url;
   li.dataset.key = bm.key;
-  const icon = document.createElement('img');
-  icon.src = faviconUrl(bm.url);
-  icon.width = 16;
-  icon.height = 16;
-  icon.alt = '';
-  icon.loading = 'lazy';
   const link = document.createElement('a');
   link.className = 'sp-link';
   link.href = bm.url;
@@ -132,18 +151,6 @@ function itemFor(bm) {
   const title = document.createElement('span');
   title.className = 'sp-title';
   title.textContent = bm.title;
-  const sub = document.createElement('span');
-  sub.className = 'sp-sub';
-  sub.textContent = bm.siteName || hostnameOf(bm.url);
-  for (const id of bm.tagIds) {
-    const name = state.tagNames.get(id);
-    if (!name) continue;
-    const pill = document.createElement('span');
-    pill.className = 'tag-pill';
-    pill.textContent = `#${name}`;
-    sub.append(pill);
-  }
-  link.append(title, sub);
   const star = document.createElement('button');
   star.type = 'button';
   star.className = 'star-toggle';
@@ -151,6 +158,69 @@ function itemFor(bm) {
   star.title = 'お気に入り';
   star.setAttribute('aria-label', `${bm.title}: お気に入り`);
   star.setAttribute('aria-pressed', String(bm.favorite));
+  return { li, link, title, star };
+}
+
+function tagPills(bm) {
+  const pills = [];
+  for (const id of bm.tagIds) {
+    const name = state.tagNames.get(id);
+    if (!name) continue;
+    const pill = document.createElement('span');
+    pill.className = 'tag-pill';
+    pill.textContent = `#${name}`;
+    pills.push(pill);
+  }
+  return pills;
+}
+
+function cardFor(bm) {
+  const { li, link, title, star } = itemShell(bm, 'sp-item sp-card');
+  const thumb = document.createElement('span');
+  thumb.className = 'sp-thumb';
+  const img = document.createElement('img');
+  img.alt = '';
+  img.loading = 'lazy';
+  img.decoding = 'async';
+  thumb.append(img);
+  if (state.videos.has(bm.id)) {
+    const mark = document.createElement('span');
+    mark.textContent = '▶';
+    mark.setAttribute('aria-label', '動画あり');
+    renderVideoMark(mark, bm.id);
+    thumb.append(mark);
+  }
+  const site = document.createElement('span');
+  site.className = 'sp-sub';
+  site.textContent = bm.siteName || hostnameOf(bm.url);
+  const tags = document.createElement('span');
+  tags.className = 'sp-tags';
+  tags.append(...tagPills(bm));
+  link.append(thumb, title, site, tags);
+  li.append(link, star);
+  cardThumbs.attach(li, img, bm);
+  return li;
+}
+
+function renderVideoMark(mark, bookmarkId) {
+  const chip = videoChip(state.videos.get(bookmarkId));
+  mark.className = `sp-video ${chip?.cls ?? ''}`;
+  mark.title = chip?.text ?? '動画あり';
+}
+
+function rowFor(bm) {
+  const { li, link, title, star } = itemShell(bm, 'sp-item');
+  const icon = document.createElement('img');
+  icon.src = faviconUrl(bm.url);
+  icon.width = 16;
+  icon.height = 16;
+  icon.alt = '';
+  icon.loading = 'lazy';
+  const sub = document.createElement('span');
+  sub.className = 'sp-sub';
+  sub.textContent = bm.siteName || hostnameOf(bm.url);
+  sub.append(...tagPills(bm));
+  link.append(title, sub);
   li.append(icon, link, star);
   return li;
 }
@@ -162,14 +232,18 @@ function markCurrent() {
   }
 }
 
-function renderList() {
+// 「さらに表示」では、出ている分を作り直さず続きだけを足す。カードは 1 枚ごとの組み立てが重く、作り直すと押すたびに待たされる。
+function renderList({ from = 0 } = {}) {
   const view = filterBookmarks(state.bookmarks, {
     searchIds: state.searchIds,
     folder: state.folder,
     favOnly: state.favOnly,
     tagIds: state.tagId ? [state.tagId] : [],
   });
-  $('sp-list').replaceChildren(...view.slice(0, state.limit).map(itemFor));
+  if (from === 0) cardThumbs?.reset();
+  const items = view.slice(from, state.limit).map(state.view === 'card' ? cardFor : rowFor);
+  if (from === 0) $('sp-list').replaceChildren(...items);
+  else $('sp-list').append(...items);
   markCurrent();
   $('sp-more').hidden = view.length <= state.limit;
   $('sp-count').textContent =
@@ -181,11 +255,17 @@ function renderList() {
 }
 
 async function reloadList() {
-  const [folders, tags, bookmarks] = await Promise.all([state.db.listFolders(), state.db.listTags(), state.db.listBookmarks()]);
+  const [folders, tags, bookmarks, videos] = await Promise.all([
+    state.db.listFolders(),
+    state.db.listTags(),
+    state.db.listBookmarks(),
+    state.db.listVideos(),
+  ]);
   state.folders = folders;
   state.tags = tags.sort(compareTags);
   state.tagNames = new Map(tags.map((t) => [t.id, t.name]));
   state.bookmarks = new Map(bookmarks.map((b) => [b.id, b]));
+  state.videos = videosByBookmark(videos, state.bookmarks);
   if (state.query) await runSearch(state.query);
   renderFilters();
   renderList();
@@ -252,8 +332,9 @@ $('sp-fav').addEventListener('click', () => {
   renderList();
 });
 $('sp-more').addEventListener('click', () => {
+  const from = state.limit;
   state.limit += PAGE_SIZE;
-  renderList();
+  renderList({ from });
 });
 
 // サイドパネルの中でリンクをそのまま開くとパネル自体が別のページに変わってしまうため、タブ側で開く。
@@ -304,7 +385,25 @@ $('open-list').addEventListener('click', async () => {
 
 // 一覧や popup・ショートカットでの変更を受けて描き直す。入力途中のフォームは、利用者の書きかけを消さないよう描き直さない。
 let reloadTimer = 0;
+let videosTimer = 0;
 chrome.runtime.onMessage.addListener((message) => {
+  // 進み具合は videosChanged を伴わずに頻繁に届くので、一覧を描き直さずに該当するカードの印だけを書き換える。
+  if (message?.type === 'video:progress') {
+    const video = [...state.videos.values()].flat().find((v) => v.id === message.id);
+    if (!video) return;
+    video.progress = message.progress;
+    const mark = $('sp-list').querySelector(`.sp-card[data-id="${CSS.escape(video.bookmarkId)}"] .sp-video`);
+    if (mark) renderVideoMark(mark, video.bookmarkId);
+    return;
+  }
+  if (message?.type === 'videosChanged' && editor) {
+    clearTimeout(videosTimer);
+    videosTimer = setTimeout(async () => {
+      state.videos = videosByBookmark(await state.db.listVideos(), state.bookmarks);
+      renderList();
+    }, 100);
+    return;
+  }
   if (message?.type !== 'dataChanged' || !editor) return;
   clearTimeout(reloadTimer);
   reloadTimer = setTimeout(async () => {
@@ -342,6 +441,7 @@ async function boot() {
   state.db = await PagemarkDb.open();
   state.windowId = await resolveWindowId();
   pageVideos = createPageVideos({ db: state.db });
+  cardThumbs = createCardThumbs({ db: state.db, fallbackUrl: (url) => faviconUrl(url, 64) });
   // ショートカットで登録して開いたパネルが前回のタブのままだと、登録できたのか見えない。
   editor = createPageEditor({ db: state.db, onChange: () => reloadList(), onRegisterNotice: () => selectTab('page') });
   await Promise.all([reloadList(), showActiveTab()]);
