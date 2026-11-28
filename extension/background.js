@@ -397,6 +397,8 @@ async function handleMessage(message) {
       return videos.save(message);
     case 'cancelVideo':
       return videos.cancel(message.id);
+    case 'removeVideo':
+      return videos.remove(message.id, { stopSaving: message.stopSaving });
     case 'retryVideo':
       return videos.retry(message.id);
     case 'resumeVideos':

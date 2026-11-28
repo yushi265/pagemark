@@ -20,3 +20,10 @@
 .video-row progress { width: 100%; height: 6px; }
 .video-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .video-actions button { padding: 2px 8px; font-size: 12px; }
+.video-confirm { border: 1px solid var(--border); border-radius: 12px; padding: 0; width: min(380px, calc(100vw - 32px)); background: var(--bg); color: var(--fg); }
+.video-confirm::backdrop { background: rgb(0 0 0 / 0.4); }
+.video-confirm form { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.video-confirm h2 { font-size: 15px; margin: 0; }
+.video-confirm p { margin: 0; line-height: 1.6; font-size: 13px; overflow-wrap: anywhere; }
+.video-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.video-confirm .danger-fill { background: var(--danger); border-color: var(--danger); }

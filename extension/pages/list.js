@@ -580,7 +580,7 @@ function openEdit(id) {
 function renderEditVideos() {
   const videos = state.videos.get(editState.id) ?? [];
   $('edit-videos-field').hidden = videos.length === 0;
-  $('edit-videos').replaceChildren(...videos.map((v) => videoRow(v, { forget: true })));
+  $('edit-videos').replaceChildren(...videos.map((v) => videoRow(v)));
 }
 
 $('edit-videos').addEventListener('click', async (event) => {

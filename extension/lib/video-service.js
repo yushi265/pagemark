@@ -2,7 +2,7 @@ import { normalizeUrl, isPrivateHost } from './url.js';
 import { mediaKindOf, isYouTubeUrl, REFUSALS, videoFileName, assertReachable } from './media-policy.js';
 import { inspectMedia } from './media-inspect.js';
 import { registerTab, PageChangedError } from './register.js';
-import { canRetry } from './video-status.js';
+import { canRetry, isActive } from './video-status.js';
 
 const MEDIA_LIMIT = 20;
 const SENT_HEADERS_LIMIT = 500;
@@ -489,24 +489,46 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     }).catch(() => {});
   }
 
+  async function cancelLocked(db, video) {
+    const updated = await db.updateVideo(video.id, { status: 'cancelled' });
+    if (!updated) throw new Error('この保存はもう中止できません');
+    if (video.status === 'running') {
+      await clearJobRules();
+      if (video.downloadId != null) {
+        await chrome.downloads.cancel(video.downloadId).catch(() => {});
+        await release(video.id);
+      } else if (await hasOffscreen()) {
+        await sendToOffscreen({ type: 'video:cancel', id: video.id }).catch(() => {});
+      }
+    }
+    return updated;
+  }
+
   function cancel(id) {
     return inJobs(async () => {
       const db = await getDb();
       const video = await db.getVideo(id);
-      const updated = video && (await db.updateVideo(id, { status: 'cancelled' }));
-      if (!updated) throw new Error('この保存はもう中止できません');
-      if (video.status === 'running') {
-        await clearJobRules();
-        if (video.downloadId != null) {
-          await chrome.downloads.cancel(video.downloadId).catch(() => {});
-          await release(id);
-        } else if (await hasOffscreen()) {
-          await sendToOffscreen({ type: 'video:cancel', id }).catch(() => {});
-        }
-      }
+      if (!video) throw new Error('この保存はもう中止できません');
+      const updated = await cancelLocked(db, video);
       broadcastVideos();
       await pumpLocked();
       return updated;
+    });
+  }
+
+  // 確認した後に別の画面からやり直されて保存が始まっていたら、利用者は中止に同意していないので消さない。
+  function remove(id, { stopSaving = false } = {}) {
+    return inJobs(async () => {
+      const db = await getDb();
+      const video = await db.getVideo(id);
+      if (!video) return;
+      if (isActive(video)) {
+        if (!stopSaving) throw new Error('保存が始まっていたので消しませんでした。中止してから消してください');
+        await cancelLocked(db, video);
+      }
+      await db.deleteVideo(id);
+      broadcastVideos();
+      await pumpLocked();
     });
   }
 
@@ -542,5 +564,5 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   chrome.webRequest.onResponseStarted.addListener(onResponseStarted, MEDIA_FILTER, ['responseHeaders']);
   chrome.downloads.onChanged.addListener(onDownloadChanged);
 
-  return { mediaFor, forgetTab, save, cancel, retry, resumeWaiting, pump, onFinished, onProgress, setLanBlock };
+  return { mediaFor, forgetTab, save, cancel, remove, retry, resumeWaiting, pump, onFinished, onProgress, setLanBlock };
 }
