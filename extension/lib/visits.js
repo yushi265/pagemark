@@ -27,6 +27,7 @@ export function aggregateVisits(visits, loadStartedAt) {
   }
   return {
     count: times.length,
+    firstVisitTime: times.length > 0 ? times[0] : null,
     lastVisitTime: times.length > 0 ? times[times.length - 1] : null,
   };
 }
