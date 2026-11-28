@@ -128,6 +128,21 @@ export async function startServers() {
       return send(200, 'text/html; charset=utf-8', html(`動画 ${mode}`, '', watchPage(mode)), { 'Set-Cookie': 'session=watch; Path=/' });
     }
     if (p === '/blank') return page('blank', '', '');
+    // ×を付けたページ（/article/gone）へのリンクが、一覧の行・カード・メニュー・広い枠・本文の中にある。
+    if (p === '/links') {
+      const others = (n) => Array.from({ length: n }, (_, i) => `<a href="/other/${i}">他 ${i}</a>`).join(' ');
+      return page('リンク集', '', `
+        <nav><ul><li id="nav-item"><a id="nav-link" href="/article/gone">メニュー</a></li><li><a href="/other/menu">他</a></li></ul></nav>
+        <main>
+          <ul id="feed">
+            <li id="row-gone"><a id="row-link" href="/article/gone?ref=feed">消したい記事</a> <a href="/user/1">作者</a> <a href="/tag/x">#x</a></li>
+            <li id="row-keep"><a id="keep-link" href="/article/keep">残す記事</a></li>
+          </ul>
+          <div class="grid"><div class="post-card" id="card-gone"><a id="card-link" href="/article/gone#top"><span>カード</span></a></div></div>
+          <ul><li id="big-row"><a id="big-link" href="/article/gone">まとめ</a> ${others(6)}</li></ul>
+          <p id="para">本文の中の <a id="para-link" href="/article/gone">リンク</a> です。</p>
+        </main>`);
+    }
     if (p.startsWith('/article/')) {
       const name = decodeURIComponent(p.slice(9));
       return page(`記事 ${name}`, '', `${fill(COLORS.page, `<p>${name} の本文です。東京タワーと富士山の話。</p>`)}`);

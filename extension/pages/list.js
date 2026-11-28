@@ -7,6 +7,7 @@ import { LinkCheckQueue } from '../lib/link-queue.js';
 import { VirtualGrid } from '../lib/virtual-grid.js';
 import { notifyDataChanged, sendMessage } from '../lib/messaging.js';
 import { setupTransfer } from './transfer-ui.js';
+import { setupDismissed } from './dismissed-ui.js';
 import { ALL, ROOT, filterBookmarks, tagCounts } from '../lib/bookmark-filter.js';
 import { TagInput } from '../lib/tag-input.js';
 import { compareTags, tagChanges } from '../lib/tags.js';
@@ -1181,6 +1182,7 @@ async function boot() {
   state.db = await PagemarkDb.open();
   await reloadData();
   setupTransfer({ db: state.db, setStatus, confirmDialog, afterMutation });
+  setupDismissed({ setStatus });
   const editId = new URLSearchParams(location.hash.slice(1)).get('edit');
   if (editId && state.bookmarks.has(editId)) {
     const bm = state.bookmarks.get(editId);

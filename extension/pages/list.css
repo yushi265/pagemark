@@ -128,3 +128,9 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 .card .video-chip.failed { background: var(--danger); }
 .card .video-chip.active { background: var(--accent); }
 .dialog .video-list { max-height: 30vh; overflow: auto; }
+.dismissed-section { border-top: 1px solid var(--border); padding: 8px 4px 0; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.dismissed-dialog { width: min(720px, 92vw); }
+.dismissed-list { list-style: none; margin: 0; padding: 0; max-height: 60vh; overflow: auto; }
+.dismissed-list li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+.dismissed-list .dismissed-text { flex: 1; min-width: 0; display: grid; }
+.dismissed-list a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg); }

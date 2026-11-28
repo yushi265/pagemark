@@ -60,7 +60,7 @@ describe('JSON 書き出し・読み込み', () => {
   it('保存状態のすべて（ブックマーク全項目・フォルダ・本文・サムネイル・リンク確認・設定）が往復で一致する', async () => {
     await seed(src);
     await src.addBookmark({ url: 'https://plain.example/', title: '画像なし' });
-    const settings = { backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup' };
+    const settings = { backupIntervalHours: 72, backupKeep: 3, toolbarOpens: 'popup', hideDismissedHosts: ['news.example'] };
     const parsed = await roundTrip(settings);
     expect(parsed.settings).toEqual(settings);
     await importData(dst, parsed, 'replace');

@@ -1,10 +1,12 @@
 import { flattenTree } from '../lib/folder-tree.js';
 import { hostnameOf } from '../lib/url.js';
-import { formatDateTime } from '../lib/badge.js';
+import { formatDateTime, formatDate } from '../lib/badge.js';
 import { linkStatusLabel } from '../lib/link-status.js';
 import { sendMessage, notifyDataChanged } from '../lib/messaging.js';
 import { TagInput } from '../lib/tag-input.js';
 import { sameTagNames, tagChanges } from '../lib/tags.js';
+import { DISMISSED_KEY, loadDismissed, dismissedEntry } from '../lib/dismissed.js';
+import { SETTINGS_KEY, loadSettings, hidesDismissedOn, setHideDismissedOn } from '../lib/settings.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -45,6 +47,39 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
       el.classList.remove('seen');
     }
     el.dataset.count = String(visits.count);
+  }
+
+  // ×は右クリックやショートカット、一覧からも変わるので、フォームとは別に保存先の変化で描き直す。
+  let dismissSeq = 0;
+  async function renderDismiss() {
+    const mySeq = ++dismissSeq;
+    const page = state.page;
+    if (!page?.supported) {
+      $('dismiss').hidden = true;
+      return;
+    }
+    const [list, settings] = await Promise.all([loadDismissed(), loadSettings()]);
+    if (mySeq !== dismissSeq || page !== state.page) return;
+    const entry = dismissedEntry(list, page.url);
+    $('dismiss').hidden = false;
+    $('dismissed-note').hidden = !entry;
+    $('dismissed-note').textContent = entry ? `×を付けたページです（${formatDate(entry.at)} に付けました）` : '';
+    $('dismiss-toggle').textContent = entry ? '× を外す' : '× もう見ない';
+    $('dismiss-toggle').setAttribute('aria-pressed', String(Boolean(entry)));
+    $('hide-site').checked = hidesDismissedOn(settings, hostnameOf(page.url));
+  }
+
+  async function toggleDismiss() {
+    if (!state.page?.supported) return;
+    const button = $('dismiss-toggle');
+    button.disabled = true;
+    try {
+      await sendMessage({ type: 'toggleDismissed', tabId: state.tabId, expectedKey: state.page.key });
+    } catch (e) {
+      showNotice(e.message, true);
+    } finally {
+      button.disabled = false;
+    }
   }
 
   function renderFolders(folders, selectedId) {
@@ -151,12 +186,14 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
     state.tabId = tabId;
     state.initial = null;
     if (tabId === null) {
+      $('dismiss').hidden = true;
       showNotice('対象のタブが見つかりません', true);
       return;
     }
     const page = await sendMessage({ type: 'getPageState', tabId });
     if (mySeq !== seq) return;
     state.page = page;
+    renderDismiss();
     showNotice('');
     $('page-title').textContent = page.title || page.url;
     $('page-host').textContent = hostnameOf(page.url);
@@ -296,6 +333,13 @@ export function createPageEditor({ db, onChange = () => {}, onRegisterNotice = (
   $('form').addEventListener('submit', submit);
   $('favorite').addEventListener('click', () => setFavorite(!state.favorite));
   $('delete').addEventListener('click', remove);
+  $('dismiss-toggle').addEventListener('click', toggleDismiss);
+  $('hide-site').addEventListener('change', () => {
+    if (state.page?.supported) setHideDismissedOn(hostnameOf(state.page.url), $('hide-site').checked).catch((e) => showNotice(e.message, true));
+  });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && (changes[DISMISSED_KEY] || changes[SETTINGS_KEY])) renderDismiss();
+  });
 
   return {
     show,

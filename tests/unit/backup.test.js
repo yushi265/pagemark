@@ -299,9 +299,14 @@ describe('予定と設定', () => {
   });
 
   it('設定は既定値（1 日 1 回、7 世代、アイコンでサイドパネル）で、範囲外の値は既定に戻す', () => {
-    expect(DEFAULT_SETTINGS).toEqual({ backupIntervalHours: 24, backupKeep: 7, toolbarOpens: 'sidepanel' });
-    expect(sanitizeSettings({ backupIntervalHours: 5, backupKeep: 0, toolbarOpens: 'window' })).toEqual(DEFAULT_SETTINGS);
-    expect(sanitizeSettings({ backupIntervalHours: 168, backupKeep: 30, toolbarOpens: 'popup' })).toEqual({ backupIntervalHours: 168, backupKeep: 30, toolbarOpens: 'popup' });
+    expect(DEFAULT_SETTINGS).toEqual({ backupIntervalHours: 24, backupKeep: 7, toolbarOpens: 'sidepanel', hideDismissedHosts: [] });
+    expect(sanitizeSettings({ backupIntervalHours: 5, backupKeep: 0, toolbarOpens: 'window', hideDismissedHosts: 'a.example' })).toEqual(DEFAULT_SETTINGS);
+    expect(sanitizeSettings({ backupIntervalHours: 168, backupKeep: 30, toolbarOpens: 'popup' })).toEqual({
+      backupIntervalHours: 168,
+      backupKeep: 30,
+      toolbarOpens: 'popup',
+      hideDismissedHosts: [],
+    });
   });
 
   it('ファイル名は日時入り', () => {
