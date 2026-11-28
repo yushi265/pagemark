@@ -73,6 +73,8 @@ const watchPage = (mode) => {
     const master = await (await fetch('/media/${mode}/${master}')).text();
     const variant = master.trim().split('\\n').filter((l) => !l.startsWith('#')).pop();
     await fetch('/media/${mode}/' + variant);
+    // 再生画面を開いたことを、同じ URL のまま履歴に書き込むページ。
+    if (${JSON.stringify(mode)}.includes('replace')) history.replaceState({ opened: true }, '');
     document.title = 'loaded ${mode}';
   })();
 </script>`;

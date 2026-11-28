@@ -52,3 +52,9 @@ test('中身を確かめて見つけたプレイリストは、再読み込み�
   await new Promise((r) => setTimeout(r, 4000));
   expect(await mediaOf(sw, tabIds[0])).toEqual([]);
 });
+
+test('中身を確かめている間に、ページが同じ URL のまま履歴を書き換えても、見つけた動画を並べる', async ({ sw, server }) => {
+  // 拡張の確認の応答が届く前に、ページが replaceState する。
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/noext+text+slowcheck+replace`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+});

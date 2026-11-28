@@ -204,10 +204,11 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
   }
 
   // ページが変わったら、前のページで見つけた動画を一覧から外す。pageKey が null なら必ず外す。
-  function documentOf(tabId) {
+  // 履歴の書き換え（同じページのまま）では文書を切り替えないよう、今のページを覚えておく。
+  function documentOf(tabId, pageKey) {
     let doc = documents.get(tabId);
     if (!doc) {
-      doc = { pageKey: undefined, sniffed: new Set() };
+      doc = { pageKey, sniffed: new Set() };
       documents.set(tabId, doc);
     }
     return doc;
@@ -268,7 +269,10 @@ export function createVideoService({ getDb, onMediaChanged, onRegistered }) {
     const tabId = d.tabId >= 0 ? d.tabId : await tabOfWorkerRequest(d.initiator);
     if (tabId == null) return;
     if (sniff) {
-      const doc = documentOf(tabId);
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      const pageKey = normalizeUrl(tab?.url);
+      if (!pageKey) return;
+      const doc = documentOf(tabId, pageKey);
       // 同じ要求が繰り返されても（プレイヤーの読み直しなど）、中身を確かめに行くのは文書ごとに 1 回だけにする。
       if (doc.sniffed.has(d.url) || doc.sniffed.size >= SNIFFED_LIMIT) return;
       doc.sniffed.add(d.url);
