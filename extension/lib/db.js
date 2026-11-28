@@ -6,10 +6,13 @@ import { cleanTagName, tagKey, uniqueTagNames } from './tags.js';
 import { canTransition, isActive } from './video-status.js';
 
 export const DB_NAME = 'pagemark';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 const BOOKMARK_STORES = ['bookmarks', 'thumbs', 'texts', 'grams', 'links'];
 const ALL_STORES = ['folders', 'tags', ...BOOKMARK_STORES];
+// 「あとで見る」はブックマークの thumbs と分けて持つ。同じ store に入れると、ブックマークだけを置き換える読み込み
+// （あとで見るを持たない古いファイル）の clear で、残すはずのあとで見るの画像まで消える。
+const LATER_STORES = ['later', 'laterThumbs'];
 // 動画の記録は置き換えの読み込みでも消さない（ファイルはディスクに残っているため）。表示するときに
 // ブックマークの ID と URL の両方で照合するので、読み込みで同じ ID に別ページが入っても取り違えない。
 const DELETE_STORES = [...BOOKMARK_STORES, 'videos'];
@@ -76,6 +79,11 @@ async function upgrade(db, oldVersion, _newVersion, tx) {
     videos.createIndex('downloadId', 'downloadId');
     // FileSystemDirectoryHandle は chrome.storage に入らないので、IndexedDB に置く。
     db.createObjectStore('handles');
+  }
+  if (oldVersion < 4) {
+    const later = db.createObjectStore('later', { keyPath: 'id' });
+    later.createIndex('key', 'key', { unique: true });
+    db.createObjectStore('laterThumbs', { keyPath: 'id' });
   }
 }
 
@@ -145,6 +153,28 @@ export function buildBookmarkRecord(input, { now = Date.now(), thumbKind = null 
     updatedAt: input.updatedAt ?? now,
     thumbKind,
   };
+}
+
+export function buildLaterRecord(input, { now = Date.now(), thumbKind = null } = {}) {
+  const key = normalizeUrl(input.url);
+  if (!key) throw new ValidationError('http(s) のページだけ追加できます');
+  const url = new URL(input.url).href;
+  return {
+    id: input.id ?? newId(),
+    url,
+    key,
+    title: String(input.title ?? '').trim() || url,
+    siteName: String(input.siteName ?? '').trim() || hostnameOf(url),
+    createdAt: input.createdAt ?? now,
+    updatedAt: input.updatedAt ?? now,
+    thumbKind,
+    needsThumb: Boolean(input.needsThumb) && !thumbKind,
+  };
+}
+
+async function putLaterRows(tx, record, thumb) {
+  await tx.objectStore('later').put(record);
+  if (thumb) await tx.objectStore('laterThumbs').put({ ...thumb, id: record.id });
 }
 
 async function putBookmarkRows(tx, record, { text = '', thumb = null, link = null }) {
@@ -395,6 +425,98 @@ export class PagemarkDb {
     await tx.done;
   }
 
+  async listLater() {
+    return (await this.idb.getAll('later')).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  getLater(id) {
+    return this.idb.get('later', id);
+  }
+
+  async findLaterByUrl(url) {
+    const key = normalizeUrl(url);
+    if (!key) return null;
+    return (await this.idb.getFromIndex('later', 'key', key)) ?? null;
+  }
+
+  async getLaterThumb(id) {
+    return (await this.idb.get('laterThumbs', id)) ?? null;
+  }
+
+  // 同じページを 2 度足しても 1 件のまま、先に足したものを返す（右クリックとショートカットを続けて押しても増えない）。
+  async addLater(input, { thumb = null } = {}) {
+    const record = buildLaterRecord(input, { thumbKind: thumb?.kind ?? null });
+    const tx = this.idb.transaction(LATER_STORES, 'readwrite');
+    const existing = await tx.objectStore('later').index('key').get(record.key);
+    if (existing) {
+      abort(tx);
+      return { status: 'exists', item: existing };
+    }
+    await putLaterRows(tx, record, thumb);
+    await tx.done;
+    return { status: 'created', item: record };
+  }
+
+  // 開く前に追加した項目の画像とタイトルを、ページを開いたときに一度だけ埋める。取りに行っている間に外された・
+  // 別の画面で埋められた・置き換えの読み込みで同じ ID に別ページが入った項目は書き換えない。
+  async fillLater(id, expectedUrl, { thumb = null, title = '', siteName = '' }) {
+    const tx = this.idb.transaction(LATER_STORES, 'readwrite');
+    const current = await tx.objectStore('later').get(id);
+    if (!current || current.url !== expectedUrl || !current.needsThumb) {
+      abort(tx);
+      return null;
+    }
+    const next = {
+      ...current,
+      title: String(title ?? '').trim() || current.title,
+      siteName: String(siteName ?? '').trim() || current.siteName,
+      thumbKind: thumb?.kind ?? null,
+      needsThumb: false,
+      updatedAt: Date.now(),
+    };
+    await putLaterRows(tx, next, thumb);
+    await tx.done;
+    return next;
+  }
+
+  async removeLater(id, { expectedUrl = null } = {}) {
+    const tx = this.idb.transaction(LATER_STORES, 'readwrite');
+    const current = await tx.objectStore('later').get(id);
+    if (!current) {
+      abort(tx);
+      return false;
+    }
+    if (expectedUrl !== null && current.url !== expectedUrl) {
+      abort(tx);
+      throw new ConcurrentChangeError('別の画面でこの項目が置き換えられました。表示を更新してください');
+    }
+    for (const store of LATER_STORES) await tx.objectStore(store).delete(id);
+    await tx.done;
+    return true;
+  }
+
+  // 作るブックマークと外す項目を同じトランザクションで扱い、途中で失敗してもどちらか一方だけが残らないようにする。
+  // すでに登録済みのページなら、登録済みのほうを残してあとで見るからだけ外す。
+  async moveLaterToBookmark(id, { expectedUrl = null } = {}) {
+    const tx = this.idb.transaction([...ALL_STORES, ...LATER_STORES], 'readwrite');
+    const item = await tx.objectStore('later').get(id);
+    if (!item || (expectedUrl !== null && item.url !== expectedUrl)) {
+      abort(tx);
+      throw new ConcurrentChangeError('別の画面でこの項目が変わりました。表示を更新してください');
+    }
+    let bookmark = await tx.objectStore('bookmarks').index('key').get(item.key);
+    const status = bookmark ? 'exists' : 'created';
+    if (!bookmark) {
+      const thumb = await tx.objectStore('laterThumbs').get(id);
+      bookmark = buildBookmarkRecord({ url: item.url, title: item.title, siteName: item.siteName }, { thumbKind: thumb ? item.thumbKind : null });
+      const { id: _laterId, ...thumbRow } = thumb ?? {};
+      await putBookmarkRows(tx, bookmark, { thumb: thumb ? thumbRow : null });
+    }
+    for (const store of LATER_STORES) await tx.objectStore(store).delete(id);
+    await tx.done;
+    return { status, bookmark };
+  }
+
   listTags() {
     return this.idb.getAll('tags');
   }
@@ -627,7 +749,8 @@ export class PagemarkDb {
   // 件数が多くてもチャンクに分けないのは、replace の途中で失敗したときに元のデータを失わないため。
   // entries の tags は名前で受け取り、同じ名前の既存タグがあればそれを使う（追加の読み込みでタグが二重にならない）。
   // 動画の記録は、この端末で保存した同じ ID の記録が手元にあれば手元を残す（保存の途中の記録を、ファイルの古い状態で上書きしない）。
-  async importRecords({ folders, tags = [], entries, videoFolder = null }, mode) {
+  // later が null（あとで見るを持たない前のファイル）のときは、置き換えでも手元のあとで見るに触れない。
+  async importRecords({ folders, tags = [], entries, videoFolder = null, later = null }, mode) {
     for (const f of folders) {
       if (typeof f?.id !== 'string' || typeof f.name !== 'string') throw new ValidationError('フォルダのデータが壊れています');
     }
@@ -637,10 +760,24 @@ export class PagemarkDb {
         throw new ValidationError('ブックマークのデータが壊れています');
       }
     }
-    const tx = this.idb.transaction([...ALL_STORES, 'videos', 'handles'], 'readwrite');
+    for (const e of later ?? []) {
+      const r = e?.record;
+      if (typeof r?.id !== 'string' || typeof r.key !== 'string' || typeof r.url !== 'string') {
+        throw new ValidationError('あとで見るのデータが壊れています');
+      }
+    }
+    const tx = this.idb.transaction([...ALL_STORES, ...LATER_STORES, 'videos', 'handles'], 'readwrite');
     try {
       if (mode === 'replace') {
         for (const store of ALL_STORES) await tx.objectStore(store).clear();
+        if (later) for (const store of LATER_STORES) await tx.objectStore(store).clear();
+      }
+      const laterKeys = tx.objectStore('later').index('key');
+      let laterAdded = 0;
+      for (const { record, thumb } of later ?? []) {
+        if (await laterKeys.get(record.key)) continue;
+        await putLaterRows(tx, record, thumb);
+        laterAdded += 1;
       }
       // 追加では、既存フォルダの有無を同じトランザクションで確かめないと、直前に別タブで消されたフォルダを
       // 参照するだけの項目が残り、ツリーからたどれなくなる。
@@ -687,7 +824,7 @@ export class PagemarkDb {
         else await handles.delete(VIDEO_FOLDER_HINT_KEY);
       }
       await tx.done;
-      return { added, skipped, videos };
+      return { added, skipped, videos, later: laterAdded };
     } catch (e) {
       // put が同期的に投げた例外ではトランザクションが自動で中止されず、先に済んだ clear が確定してしまう。
       try {
@@ -731,9 +868,20 @@ export class PagemarkDb {
     }
   }
 
+  // 書き出しの途中で外された項目は、外した後の状態として書き出しに含めない。画像は項目と同じ読み取りで揃える。
+  async *iterateLaterEntries() {
+    for (const { id } of await this.listLater()) {
+      const tx = this.idb.transaction(LATER_STORES);
+      const [record, thumb] = await Promise.all([tx.objectStore('later').get(id), tx.objectStore('laterThumbs').get(id)]);
+      await tx.done;
+      if (record) yield { record, thumb: thumb ?? null };
+    }
+  }
+
   async clearAll() {
-    const tx = this.idb.transaction(ALL_STORES, 'readwrite');
-    for (const store of ALL_STORES) await tx.objectStore(store).clear();
+    const stores = [...ALL_STORES, ...LATER_STORES];
+    const tx = this.idb.transaction(stores, 'readwrite');
+    for (const store of stores) await tx.objectStore(store).clear();
     await tx.done;
   }
 }

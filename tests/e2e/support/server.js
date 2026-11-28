@@ -128,6 +128,13 @@ export async function startServers() {
       return send(200, 'text/html; charset=utf-8', html(`動画 ${mode}`, '', watchPage(mode)), { 'Set-Cookie': 'session=watch; Path=/' });
     }
     if (p === '/blank') return page('blank', '', '');
+    // あとで見るに、開く前のリンクから足す。
+    if (p === '/later-links') {
+      return page('あとで読むリンク', '', `
+        <a id="og-link" href="/og?from=links">  og の   記事を読む </a>
+        <a id="poster-link" href="/video/poster"><img alt="動画のサムネ" src="/img/poster.png" width="64"></a>
+        <a id="article-link" href="/article/later">記事</a>`);
+    }
     // ×を付けたページ（/article/gone）へのリンクが、一覧の行・カード・メニュー・広い枠・本文の中にある。
     if (p === '/links') {
       const others = (n) => Array.from({ length: n }, (_, i) => `<a href="/other/${i}">他 ${i}</a>`).join(' ');

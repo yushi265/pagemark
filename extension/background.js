@@ -1,7 +1,7 @@
 import { PagemarkDb } from './lib/db.js';
 import { normalizeUrl } from './lib/url.js';
 import { getPriorVisits } from './lib/visits.js';
-import { registerTab, PageChangedError } from './lib/register.js';
+import { registerTab, addTabToLater, fillLaterFromTab, PageChangedError } from './lib/register.js';
 import { badgeFor } from './lib/badge.js';
 import { exportData } from './lib/transfer.js';
 import { loadSettings, SETTINGS_KEY } from './lib/settings.js';
@@ -21,6 +21,7 @@ import {
   loadDismissed,
   dismissedEntry,
   toggleDismissed,
+  addDismissed,
   removeDismissed,
   mergeDismissed,
   parseDismissed,
@@ -30,6 +31,8 @@ const MENU_REGISTER = 'pagemark-register';
 const MENU_OPEN_LIST = 'pagemark-open-list';
 const MENU_DISMISS = 'pagemark-dismiss';
 const MENU_OPEN_SIDE_PANEL = 'pagemark-open-side-panel';
+const MENU_LATER_PAGE = 'pagemark-later-page';
+const MENU_LATER_LINK = 'pagemark-later-link';
 const LIST_PAGE = 'pages/list.html';
 const POPUP_PAGE = 'popup/popup.html';
 
@@ -288,8 +291,12 @@ async function openEditor(tab, result, sidePanel = null) {
   }
 }
 
+async function activeTarget(tab) {
+  return tab?.id !== undefined && tab.url ? tab : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+}
+
 export async function quickRegister(tab, { sidePanel = null } = {}) {
-  const target = tab?.id !== undefined && tab.url ? tab : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+  const target = await activeTarget(tab);
   if (!target) return { status: 'error', message: 'タブが見つかりません' };
   if (!normalizeUrl(target.url)) {
     await flashBadge(target.id, '×', '#b91c1c');
@@ -312,13 +319,93 @@ export async function quickRegister(tab, { sidePanel = null } = {}) {
 }
 
 async function toggleDismissedTab(tab) {
-  const target = tab?.id !== undefined && tab.url ? tab : (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
+  const target = await activeTarget(tab);
   if (!target) return { status: 'error', message: 'タブが見つかりません' };
   if (!normalizeUrl(target.url)) {
     await flashBadge(target.id, '×', '#b91c1c');
     return { status: 'unsupported' };
   }
   return { status: 'ok', ...(await toggleDismissedPage({ url: target.url, title: target.title })) };
+}
+
+async function addTabToLaterFrom(tab) {
+  const target = await activeTarget(tab);
+  if (!target) return { status: 'error', message: 'タブが見つかりません' };
+  if (!normalizeUrl(target.url)) {
+    await flashBadge(target.id, '×', '#b91c1c');
+    return { status: 'unsupported' };
+  }
+  try {
+    const result = await addTabToLater(await getDb(), target);
+    await flashBadge(target.id, '✓', '#15803d');
+    if (result.status === 'created') broadcastDataChanged();
+    return { status: result.status, item: result.item };
+  } catch (e) {
+    await flashBadge(target.id, '×', '#b91c1c');
+    return { status: 'error', message: String(e?.message ?? e) };
+  }
+}
+
+// 右クリックの情報にはリンクの文字が入らないので、押されたフレームの中から同じ行き先のリンクを探して読む。
+async function linkTextIn(tab, frameId, linkUrl) {
+  try {
+    const [res] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [frameId ?? 0] },
+      args: [linkUrl],
+      func: (href) => {
+        const a = [...document.querySelectorAll('a[href]')].find((el) => el.href === href);
+        const text = a && (a.innerText || a.getAttribute('aria-label') || a.title || a.querySelector('img[alt]')?.alt || '');
+        return text ? text.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+      },
+    });
+    return res?.result ?? '';
+  } catch {
+    return '';
+  }
+}
+
+async function addLinkToLater(info, tab) {
+  if (!normalizeUrl(info.linkUrl)) {
+    if (tab?.id !== undefined) await flashBadge(tab.id, '×', '#b91c1c');
+    return { status: 'unsupported' };
+  }
+  const title = tab?.id !== undefined ? await linkTextIn(tab, info.frameId, info.linkUrl) : '';
+  const result = await (await getDb()).addLater({ url: info.linkUrl, title, needsThumb: true });
+  if (tab?.id !== undefined) await flashBadge(tab.id, '✓', '#15803d');
+  if (result.status === 'created') broadcastDataChanged();
+  return { status: result.status, item: result.item };
+}
+
+// 同じページの読み込み完了とタブの切り替えが重なっても、画像を取りに行くのは 1 度だけにする。
+const fillingLater = new Set();
+async function fillLaterFor(tabId) {
+  let tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch {
+    return;
+  }
+  const key = normalizeUrl(tab.url);
+  if (!key || tab.status !== 'complete' || fillingLater.has(key)) return;
+  fillingLater.add(key);
+  try {
+    if (await fillLaterFromTab(await getDb(), tab)) broadcastDataChanged();
+  } catch {
+    // ページが切り替わった・差し込めないなどで取れなかったときは、次に開いたときにもう一度試す。
+  } finally {
+    fillingLater.delete(key);
+  }
+}
+
+// あとで見るのカードの×は、×を付けてからリストから外す。順を逆にすると、×を付けられなかったときに項目だけが消える。
+async function dismissLater(id, expectedUrl) {
+  const db = await getDb();
+  const item = await db.getLater(id);
+  if (!item || item.url !== expectedUrl) throw new Error('別の画面でこの項目が変わりました。表示を更新してください');
+  await updateDismissed((list) => ({ list: addDismissed(list, item), result: null }));
+  await db.removeLater(id, { expectedUrl });
+  broadcastDataChanged();
+  return { ok: true };
 }
 
 // 起き抜けの Service Worker ではウィンドウの種類をまだ知らず、安全のためにパネルを開かない。そのときに何も起きないと
@@ -341,12 +428,15 @@ async function openSidePanelFromMenu(tab) {
 function onCommand(command, tab) {
   if (command === 'register-page') return quickRegister(tab, { sidePanel: toolbarOpens === 'sidepanel' ? openSidePanelIn(tab) : null });
   if (command === 'toggle-dismissed') return toggleDismissedTab(tab);
+  if (command === 'add-later') return addTabToLaterFrom(tab);
   return undefined;
 }
 
 function onMenuClicked(info, tab) {
   if (info.menuItemId === MENU_REGISTER) return quickRegister(tab, { sidePanel: toolbarOpens === 'sidepanel' ? openSidePanelIn(tab) : null });
   if (info.menuItemId === MENU_DISMISS) return toggleDismissedTab(tab);
+  if (info.menuItemId === MENU_LATER_PAGE) return addTabToLaterFrom(tab);
+  if (info.menuItemId === MENU_LATER_LINK) return addLinkToLater(info, tab);
   if (info.menuItemId === MENU_OPEN_LIST) return chrome.tabs.create({ url: chrome.runtime.getURL(LIST_PAGE) });
   // ポップアップの設定でも、右クリックからはサイドパネルを開けるようにしておく。
   if (info.menuItemId === MENU_OPEN_SIDE_PANEL) return openSidePanelFromMenu(tab);
@@ -448,6 +538,18 @@ async function handleMessage(message) {
       if (!normalizeUrl(tab.url)) throw new Error('このページには×を付けられません');
       return toggleDismissedPage({ url: tab.url, title: tab.title });
     }
+    case 'toggleLater': {
+      const tab = await chrome.tabs.get(message.tabId);
+      if (message.expectedKey && normalizeUrl(tab.url) !== message.expectedKey) throw new PageChangedError();
+      const db = await getDb();
+      const existing = await db.findLaterByUrl(tab.url);
+      if (existing) await db.removeLater(existing.id);
+      const result = existing ? null : await addTabToLater(db, tab);
+      broadcastDataChanged();
+      return { later: result?.item ?? null };
+    }
+    case 'dismissLater':
+      return dismissLater(message.id, message.url);
     case 'removeDismissed':
       return updateDismissed((list) => ({ list: removeDismissed(list, message.key), result: { ok: true } }));
     case 'importDismissed':
@@ -522,8 +624,14 @@ chrome.webNavigation.onErrorOccurred.addListener(async (details) => {
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo) => {
   // 確定通知の URL からは view-source: が外れているので、表示上の URL で対象外のページへ移ったことを記録する。
   if (changeInfo.url && !normalizeUrl(changeInfo.url)) await recordLoadInOrder(tabId, changeInfo.url);
-  if (changeInfo.status === 'complete') await refreshTab(tabId);
+  if (changeInfo.status === 'complete') {
+    await refreshTab(tabId);
+    await fillLaterFor(tabId);
+  }
 });
+
+// 裏で開いたタブは画面を撮れないので、表示されたときに埋める。
+chrome.tabs.onActivated.addListener(({ tabId }) => fillLaterFor(tabId));
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   refreshSeq.delete(tabId);
@@ -551,6 +659,8 @@ chrome.runtime.onInstalled.addListener(async () => {
   chrome.contextMenus.create({ id: MENU_REGISTER, title: 'このページを pagemark に登録', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
   chrome.contextMenus.create({ id: MENU_DISMISS, title: 'このページに ×（もう見ない）を付ける・外す', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
   chrome.contextMenus.create({ id: MENU_OPEN_LIST, title: 'pagemark の一覧を開く', contexts: ['action'] });
+  chrome.contextMenus.create({ id: MENU_LATER_PAGE, title: 'このページを あとで見る に追加', contexts: ['page', 'frame', 'selection', 'image', 'video', 'audio'] });
+  chrome.contextMenus.create({ id: MENU_LATER_LINK, title: 'リンク先を あとで見る に追加', contexts: ['link'] });
   if (chrome.sidePanel) chrome.contextMenus.create({ id: MENU_OPEN_SIDE_PANEL, title: 'サイドパネルで開く', contexts: ['action'] });
   await settlePendingBackup();
   await scheduleBackup();
@@ -590,4 +700,4 @@ trackWindows();
 videos.pump();
 
 // ブラウザ UI のショートカットや右クリックメニューは自動操作できないため、E2E テストからは同じハンドラを直接呼ぶ。
-globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab, backupNow, scheduleBackup, applyToolbarMode, videos };
+globalThis.pagemark = { onCommand, onMenuClicked, getPageState, refreshTab, backupNow, scheduleBackup, applyToolbarMode, videos, fillLaterFor };
