@@ -53,7 +53,8 @@ function detectedRow(item) {
 
 // サイドパネルの「動画」タブ。見つけた動画の保存と、このページで保存した動画の進み具合を出す。
 export function createPageVideos({ db }) {
-  const state = { tabId: null, page: null, videos: [] };
+  // 開いて見た動画を、ページごとに覚える。ページが変わったら、そこで見つかった動画はどれもまだ見ていないものになる。
+  const state = { tabId: null, page: null, videos: [], seen: { key: null, ids: new Set() } };
   let seq = 0;
 
   function notice(text, isError = false) {
@@ -63,12 +64,18 @@ export function createPageVideos({ db }) {
     el.hidden = !text;
   }
 
-  function renderMark(media) {
-    const savable = media.filter((m) => m.status !== 'refused').length;
+  function renderMark() {
+    const page = state.page ?? { media: [] };
+    const savable = page.media.filter((m) => m.status !== 'refused').map((m) => m.id);
+    if (state.seen.key !== page.key) state.seen = { key: page.key, ids: new Set() };
+    if (!$('panel-videos').hidden) for (const id of savable) state.seen.ids.add(id);
+    const unseen = savable.some((id) => !state.seen.ids.has(id));
     const mark = $('video-mark');
-    mark.hidden = savable === 0;
-    mark.textContent = `▶ ${savable}`;
-    $('tab-videos').title = savable > 0 ? `このページで保存できる動画が ${savable} 本あります` : '';
+    mark.hidden = savable.length === 0;
+    mark.textContent = `▶ ${savable.length}`;
+    mark.classList.toggle('unseen', unseen);
+    $('tab-videos').title =
+      savable.length > 0 ? `このページで保存できる動画が ${savable.length} 本あります${unseen ? '（新しく見つかりました）' : ''}` : '';
   }
 
   // 保存先フォルダの許可切れの知らせはどのタブを開いていても上に出すので、登録できないページでも描く。
@@ -84,7 +91,7 @@ export function createPageVideos({ db }) {
     state.page = page;
     state.videos = videos;
     renderPermissionBanner($('video-permission'), folder, { db, onChange: render });
-    renderMark(page.media);
+    renderMark();
     $('video-unsupported').hidden = page.supported;
     $('video-body').hidden = !page.supported;
     if (!page.supported) return;
@@ -145,5 +152,5 @@ export function createPageVideos({ db }) {
     else if (message?.type === 'videosChanged' || (message?.type === 'mediaChanged' && message.tabId === state.tabId)) render();
   });
 
-  return { show, render };
+  return { show, render, renderMark };
 }

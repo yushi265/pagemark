@@ -44,6 +44,7 @@ function selectTab(name, { focus = false } = {}) {
   }
   if (focus) tabButtons.get(name).focus();
   localStorage.setItem(TAB_KEY, name);
+  pageVideos?.renderMark();
 }
 
 // 読み込みを待ってから決めると一瞬だけ別のタブが見えるので、保存の早い localStorage から最初に同期で決める。

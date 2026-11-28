@@ -120,6 +120,47 @@ test('DRM 付きとライブ配信の HLS は、理由を出して保存させ�
   expect(error).toBe('ライブ配信の保存にはまだ対応していません');
 });
 
+test('サイドパネル：別のタブにいる間に保存できる動画が見つかると『動画』タブに新着の点が付き、開くと消え、ページが変わって見つかるとまた付く', async ({ context, sw, extensionId, server }) => {
+  const { windowId, tabIds } = await openWindowWith(sw, [`${server.origin}/watch/mp4`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  const panel = await openSidePanel(context, sw, extensionId, windowId);
+  const mark = panel.locator('#video-mark');
+
+  await expect(panel.locator('#tab-page')).toHaveAttribute('aria-selected', 'true');
+  await expect(mark).toHaveText('▶ 1');
+  await expect(mark).toHaveClass(/\bunseen\b/);
+  await expect(panel.locator('#tab-videos')).toHaveAttribute('title', /新しく見つかりました/);
+  await panel.locator('#tab-bookmarks').click();
+  await expect(mark).toHaveClass(/\bunseen\b/);
+
+  await panel.locator('#tab-videos').click();
+  await expect(mark).not.toHaveClass(/\bunseen\b/);
+  // 一度見た動画は、別のタブへ戻っても新着に戻らない。
+  await panel.locator('#tab-page').click();
+  await expect(mark).toHaveText('▶ 1');
+  await expect(mark).not.toHaveClass(/\bunseen\b/);
+
+  // 保存できない動画しかないページでは、点も ▶ の印も付けない。
+  await sw.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), { id: tabIds[0], url: `${server.origin}/watch/drm` });
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.reason), { timeout: 15_000 }).toEqual(['drm']);
+  await expect(mark).toBeHidden();
+  await expect(mark).not.toHaveClass(/\bunseen\b/);
+
+  await sw.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), { id: tabIds[0], url: `${server.origin}/watch/enc` });
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  await expect(mark).toHaveText('▶ 1');
+  await expect(mark).toHaveClass(/\bunseen\b/);
+  await panel.locator('#tabs').screenshot({ path: join(SCREENSHOT_DIR, 'sidepanel-video-unseen.png') });
+
+  // 『動画』タブを開いたまま見つかった動画は、その場で見えているので点を付けない。
+  await panel.locator('#tab-videos').click();
+  await expect(mark).not.toHaveClass(/\bunseen\b/);
+  await sw.evaluate(({ id, url }) => chrome.tabs.update(id, { url }), { id: tabIds[0], url: `${server.origin}/watch/mp4` });
+  await expect(panel.locator('#detected .detected-row')).toHaveCount(1, { timeout: 15_000 });
+  await expect(mark).toHaveText('▶ 1');
+  await expect(mark).not.toHaveClass(/\bunseen\b/);
+});
+
 test('選んだフォルダへ mp4 の直リンクを保存でき、同じ名前があれば別の名前にする', async ({ context, sw, extensionId, extPage, server }) => {
   // 本物のフォルダ選択ダイアログは自動操作できないので、OPFS のフォルダを「選んだフォルダ」として置く。
   await extPage.evaluate(async () => {
