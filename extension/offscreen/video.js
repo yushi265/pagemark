@@ -1,6 +1,7 @@
 import * as mb from '../vendor/mediabunny.js';
 import { PagemarkDb } from '../lib/db.js';
 import { Mp4EncryptionScanner, assertReachable } from '../lib/media-policy.js';
+import { wholePlaylistFetch } from '../lib/hls-playlist.js';
 
 // ダウンロードフォルダへ保存するときは、ここで組み立ててから Service Worker に downloads.download を頼む。
 // 組み立てたファイルはディスク上の OPFS に置き、メモリに全体を持たない。
@@ -153,9 +154,10 @@ async function convertHls(job, writable, signal, report) {
   const input = new mb.Input({
     formats: [new mb.HlsInputFormat(), ...mb.ALL_FORMATS],
     source: new mb.UrlSource(job.sourceUrl, {
-      fetchFn: fetcherFor(job),
-      // 中止した後や、取りに行ってはいけない先だったときは取り直さない。
-      getRetryDelay: (n, error) => (n < 3 && !signal.aborted && error?.name !== 'UnreachableTargetError' ? 2 ** n : null),
+      fetchFn: wholePlaylistFetch(fetcherFor(job), job.sourceUrl),
+      // 中止した後や、取りに行ってはいけない先だったとき、プレイリストが読めない形だったときは取り直さない。
+      getRetryDelay: (n, error) =>
+        n < 3 && !signal.aborted && !['UnreachableTargetError', 'PlaylistError'].includes(error?.name) ? 2 ** n : null,
     }),
   });
   // 中止は準備（プレイリストやトラックの読み込み）の途中にも届くので、最初から受け取る。
