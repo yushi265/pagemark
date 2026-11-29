@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { test, expect, tabIdOf, listBookmarks, thumbInfo, closeTo, SCREENSHOT_DIR } from './support/fixtures.js';
+import { test, expect, tabIdOf, listBookmarks, thumbInfo, closeTo, openList, SCREENSHOT_DIR } from './support/fixtures.js';
 import { COLORS } from './support/server.js';
 
 async function openTarget(context, url) {
@@ -123,7 +123,7 @@ test.describe('登録の 3 経路', () => {
 });
 
 test.describe('訪問済みバッジ', () => {
-  test('今開いた分は数えず、前回までの訪問回数と日時を出す', async ({ context, sw, server, extensionId }) => {
+  test('バッジの数字は「○回目」と同じく今回を含めて数え、前回の日時を出す', async ({ context, sw, server, extensionId }) => {
     const url = `${server.origin}/article/visited`;
     const page = await openTarget(context, url);
     const tabId = await tabIdOf(sw, url);
@@ -134,11 +134,11 @@ test.describe('訪問済みバッジ', () => {
 
     await page.goto(`${server.origin}/blank`);
     await page.goto(`${url}?from=elsewhere`);
-    await expect.poll(badge).toBe('1');
+    await expect.poll(badge).toBe('2');
 
     await page.goto(`${server.origin}/blank`);
     await page.goto(`${url}/`);
-    await expect.poll(badge).toBe('2');
+    await expect.poll(badge).toBe('3');
 
     const popup = await openPopupFor(context, sw, extensionId, tabId);
     await expect(popup.locator('#visit')).toHaveAttribute('data-count', '2');
@@ -146,7 +146,7 @@ test.describe('訪問済みバッジ', () => {
     expect(await sw.evaluate((id) => chrome.action.getBadgeBackgroundColor({ tabId: id }), tabId)).toEqual([30, 58, 138, 255]);
     expect(await sw.evaluate((id) => chrome.action.getBadgeTextColor({ tabId: id }), tabId)).toEqual([255, 255, 255, 255]);
     await expect(popup.locator('#visit .visit-gap')).toHaveText('今日見た（3回目）');
-    await expect(popup.locator('#visit')).toContainText('前に 2 回見ています（前回 ');
+    await expect(popup.locator('#visit')).toContainText('今回で 3 回目（前回 ');
     await expect(popup.locator('#visit')).toContainText(`最初に見た日 ${new Date().toLocaleDateString('ja-JP', { year: 'numeric', month: '2-digit', day: '2-digit' })}`);
     await popup.locator('main').screenshot({ path: join(SCREENSHOT_DIR, 'popup-visited.png') });
   });
@@ -167,7 +167,7 @@ test.describe('訪問済みバッジ', () => {
     await page.goto(url);
     await page.waitForTimeout(3000);
     const count = (tabId) => sw.evaluate(async (id) => (await globalThis.pagemark.getPageState(id)).visits.count, tabId);
-    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), first)).toBe('1');
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), first)).toBe('2');
     expect(await count(first)).toBe(1);
 
     await openTarget(context, url);
@@ -185,7 +185,7 @@ test.describe('訪問済みバッジ', () => {
     await expect.poll(() => sw.evaluate(async (id) => (await chrome.tabs.get(id)).url, tabId)).toBe('http://127.0.0.1:1/');
     await page.goto(url);
     await page.waitForTimeout(300);
-    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('1');
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
 
     // 通知を受け取る前にもう元のページへ戻っていても、エラーページを挟んだことを見落とさない。
     await sw.evaluate(() => {
@@ -198,7 +198,7 @@ test.describe('訪問済みバッジ', () => {
     await expect.poll(() => page.evaluate(() => location.href).catch(() => '')).toBe('chrome-error://chromewebdata/');
     await page.goto(url);
     await page.waitForTimeout(3000);
-    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('3');
   });
 
   test('ソース表示を挟んで戻ったときも、前の訪問を数える', async ({ context, sw, server }) => {
@@ -211,7 +211,7 @@ test.describe('訪問済みバッジ', () => {
     await page.goto(`view-source:${url}`);
     await page.goto(url);
     await page.waitForTimeout(300);
-    await expect.poll(badge).toBe('1');
+    await expect.poll(badge).toBe('2');
 
     // 最新の訪問を今回とみなす推定に頼らず、戻ったときの読み込み時刻で数えていることを、別タブの訪問を後に足して確かめる。
     await page.waitForTimeout(1500);
@@ -223,7 +223,7 @@ test.describe('訪問済みバッジ', () => {
     await page.goto(`view-source:${url}?page=2`);
     await page.goto(url);
     await page.waitForTimeout(300);
-    await expect.poll(badge).toBe('3');
+    await expect.poll(badge).toBe('4');
   });
 
   test('起動待ちで通知がまとめて届いても、ページの移り変わりを順に記録する', async ({ context, sw, server }) => {
@@ -239,7 +239,62 @@ test.describe('訪問済みバッジ', () => {
     await page.goto(`${server.origin}/blank`);
     await page.goto(`${url}?page=2`);
     await page.waitForTimeout(3000);
-    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('1');
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
+  });
+
+  test('ブラウザの履歴を消しても拡張の記録から数え、設定の「訪問の記録を消す」で確認してから消す', async ({ context, sw, server, extensionId }) => {
+    const url = `${server.origin}/article/visit-log`;
+    const page = await openTarget(context, url);
+    const tabId = await tabIdOf(sw, url);
+    const badge = () => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId)).toContain('初めて見るページ');
+
+    await sw.evaluate(() => chrome.history.deleteAll());
+    await page.goto(`${server.origin}/blank`);
+    await page.goto(url);
+    await expect.poll(badge).toBe('2');
+
+    const list = await openList(context, extensionId);
+    await list.locator('#settings-open').click();
+    await list.locator('#setting-clear-visits').click();
+    await expect(list.locator('#confirm-title')).toHaveText('訪問の記録を消す');
+    await list.locator('#confirm-dialog button[value="cancel"]').click();
+    await page.bringToFront();
+    await page.goto(`${server.origin}/blank`);
+    await page.goto(url);
+    await expect.poll(badge).toBe('3');
+
+    await sw.evaluate(() => chrome.history.deleteAll());
+    await list.locator('#setting-clear-visits').click();
+    await list.locator('#confirm-ok').click();
+    await expect(list.locator('#setting-clear-visits-message')).toHaveText('訪問の記録を消しました');
+    await page.bringToFront();
+    await page.goto(`${server.origin}/blank`);
+    await page.goto(url);
+    await page.waitForTimeout(300);
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getTitle({ tabId: id }), tabId)).toContain('初めて見るページ');
+    expect(await badge()).toBe('');
+  });
+
+  test('開いたままのタブは、ブラウザの履歴が消されたり同じページを何度も開かれたりしても、今回までを前回と数えない', async ({ context, sw, server }) => {
+    const url = `${server.origin}/article/visit-log-open`;
+    const page = await openTarget(context, url);
+    await page.goto(`${server.origin}/blank`);
+    await page.goto(url);
+    const tabId = await tabIdOf(sw, url);
+    const count = () => sw.evaluate(async (id) => (await globalThis.pagemark.getPageState(id)).visits.count, tabId);
+    await expect.poll(count).toBe(1);
+
+    for (let i = 0; i < 7; i++) {
+      const other = await openTarget(context, url);
+      await page.waitForTimeout(50);
+      await other.close();
+    }
+    await sw.evaluate(() => chrome.history.deleteAll());
+    expect(await count()).toBe(1);
+    await page.reload();
+    await expect.poll(() => sw.evaluate((id) => chrome.action.getBadgeText({ tabId: id }), tabId)).toBe('2');
+    expect(await count()).toBe(1);
   });
 
   test('リロードやクエリだけの変更は今開いている分の続きとして数えない', async ({ context, sw, server }) => {

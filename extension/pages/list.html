@@ -141,6 +141,15 @@
         <p class="muted">今日見たページは濃い青、黄の区切りより前は灰色です。日数は青・緑・黄の順に大きくしてください。</p>
       </fieldset>
       <div class="field">
+        <span class="field-label">訪問の記録</span>
+        <div class="row">
+          <span class="spacer"></span>
+          <button type="button" id="setting-clear-visits" class="danger">訪問の記録を消す</button>
+        </div>
+        <p class="muted">ブラウザの履歴は 90 日ほどで消えるので、それより前の訪問も数えられるよう、ページごとの訪問回数と最近の訪問日時をこの拡張にも記録しています。ブラウザの履歴を消しても、この記録は残ります。</p>
+        <p class="muted" id="setting-clear-visits-message" role="status"></p>
+      </div>
+      <div class="field">
         <span class="field-label">動画の保存先（変えるとすぐに反映します）</span>
         <div class="row">
           <span id="setting-video-dest"></span>

@@ -46,10 +46,15 @@ export const VISIT_GAP_BADGE_COLORS = Object.freeze({
 const halfStep = (n) => Math.floor(n * 2) / 2;
 const withHalf = (n, unit) => `${Math.floor(n)}${unit}${n % 1 ? '半' : ''}`;
 
+// バッジの数字とサイドパネルの「○回目」がずれないよう、どちらも今回の訪問を含めた回数で表す。
+export function visitOrdinal(visits) {
+  return visits.count + 1;
+}
+
 export function describeVisitGap(visits, now) {
   if (!visits || visits.count === 0 || typeof visits.lastVisitTime !== 'number') return '初めて';
   const days = calendarDaysBetween(visits.lastVisitTime, now);
-  if (days === 0) return `今日見た（${visits.count + 1}回目）`;
+  if (days === 0) return `今日見た（${visitOrdinal(visits)}回目）`;
   if (days === 1) return '昨日見た';
   if (days < 14) return `${days}日前に見た`;
   if (days < 30) return `${Math.floor(days / 7)}週間前に見た`;
