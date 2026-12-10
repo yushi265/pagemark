@@ -216,6 +216,19 @@ describe('保存する前の調べ', () => {
     expect(r.covers).toContain('https://site.example/v/lo/index.m3u8');
   });
 
+  it('音声のグループ名を #EXT-X-DEFINE の変数で書いたマスターでも、組になる音声まで確かめる', async () => {
+    const defined = MASTER.replace('#EXTM3U\n', '#EXTM3U\n#EXT-X-DEFINE:NAME="g",VALUE="aud"\n').replace(/AUDIO="aud"/g, 'AUDIO="{$g}"');
+    const r = await inspectMedia(
+      { url: 'https://site.example/v/master.m3u8', kind: 'hls' },
+      server({
+        'https://site.example/v/master.m3u8': defined,
+        'https://cdn.example/hi/index.m3u8': vod(),
+        'https://site.example/v/audio/ja.m3u8': vod('#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key",KEYFORMAT="com.apple.streamingkeydelivery"'),
+      }),
+    );
+    expect(r).toMatchObject({ ok: false, reason: 'drm' });
+  });
+
   it('転送されたプレイリストの相対 URI は、転送後の URL を基準に解決する', async () => {
     const r = await inspectMedia(
       { url: 'https://site.example/v/index.m3u8', kind: 'hls' },

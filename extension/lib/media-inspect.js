@@ -1,4 +1,4 @@
-import { parsePlaylist, bestVariant, PlaylistError } from './hls-playlist.js';
+import { parsePlaylist, bestVariant, pairs, PlaylistError } from './hls-playlist.js';
 import { isDrmKey, isUnsupportedKey, isYouTubeUrl, hasEncryptedTracks } from './media-policy.js';
 
 const hostOf = (url) => new URL(url).hostname;
@@ -26,7 +26,7 @@ export async function inspectMedia({ url, kind }, { fetchText, fetchBytes }) {
     if (top.sessionKeys.some(isUnsupportedKey)) return refuse('encryption');
     variant = bestVariant(top.variants);
     if (!variant) throw new PlaylistError('プレイリストに画質の一覧がありません');
-    const audio = top.renditions.filter((r) => r.type === 'AUDIO' && r.groupId === variant.audioGroup);
+    const audio = top.renditions.filter((r) => r.type === 'AUDIO' && pairs(variant.audioGroup, r.groupId));
     for (const p of [variant, ...audio]) {
       hosts.add(hostOf(p.url));
       playlists.push(await load(p.url));

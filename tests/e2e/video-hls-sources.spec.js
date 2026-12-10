@@ -60,3 +60,27 @@ test('中身を確かめている間に、ページが同じ URL のまま履歴
   const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/noext+text+slowcheck+replace`]);
   await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
 });
+
+// 見つけたときの確認は転送を断る（ページが書いた URL から別の先へ連れて行かれないように）ので「調べられませんでした」と並ぶが、
+// 保存は転送に従って進められる。
+test('画質のプレイリストが別の場所へ転送され、転送前の場所はどのパスにも HTML を 200 で返す HLS も、転送後の場所からセグメントを取って保存できる', async ({ sw, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/moved`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0]))[0]?.status, { timeout: 15_000 }).toBe('unknown');
+  await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['done']);
+  const [video] = await videosInDb(extPage);
+  expect(await describeMp4(await opfsFileBytes(extPage, video.filename))).toMatchObject({ width: 640, height: 360, audio: true });
+  expect(server.state.videoRequests.filter((r) => /^\/media\/moved\/segment-/.test(r.path))).toEqual([]);
+});
+
+test('セグメントが動画でないものを返したら、どの切れ端で何を受け取ったかを、配信元の URL を伏せて履歴に残す', async ({ sw, extPage, server }) => {
+  await chooseOpfsFolder(extPage);
+  const { tabIds } = await openWindowWith(sw, [`${server.origin}/watch/badseg`]);
+  await expect.poll(async () => (await mediaOf(sw, tabIds[0])).map((m) => m.status), { timeout: 15_000 }).toEqual(['ok']);
+  await saveFirstMedia(sw, tabIds[0]);
+  await expect.poll(async () => (await videosInDb(extPage)).map((v) => v.status), { timeout: 30_000 }).toEqual(['failed']);
+  const { message } = (await videosInDb(extPage))[0].error;
+  expect(message).toMatch(/^動画の切れ端（segment-\d-1\.ts）の中身が動画ではありませんでした（HTTP 200、text\/html、\d+ バイト、先頭が HTML）$/);
+  for (const secret of ['127.0.0.1', 'localhost', 'media/', 'token', 'secret']) expect(message).not.toContain(secret);
+});

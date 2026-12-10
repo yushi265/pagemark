@@ -20,6 +20,13 @@ function videoResponse(mode, file, req, counts = new Map()) {
   if (modes.has('orig') && /^chrome-extension:/.test(req.headers.origin ?? '')) return { status: 403 };
   // 動画のつもりの URL が、ログインし直しを求める HTML を 200 で返す。
   if (modes.has('html')) return { status: 200, type: 'text/html', body: Buffer.from('<!doctype html><title>login</title>') };
+  // moved: 画質のプレイリストを別の場所（moved/）へ転送する配信。転送前の場所では、無いパスにもアプリの HTML を 200 で返す。
+  if (modes.has('moved') && !file.startsWith('moved/')) {
+    if (/^playlist-\d+\.m3u8$/.test(file)) return { status: 302, location: `moved/${file}` };
+    if (file !== 'master.m3u8') return { status: 200, type: 'text/html', body: Buffer.from('<!doctype html><title>app</title><div id="app"></div>') };
+  }
+  // badseg: セグメントだけが、ログインし直しを求める HTML を 200 で返す。セグメントの URL にはトークンのクエリが付く。
+  if (modes.has('badseg') && file.endsWith('.ts')) return { status: 200, type: 'text/html', body: Buffer.from('<!doctype html><title>login</title>') };
   if (file === 'key.bin') return { status: 200, type: 'application/octet-stream', body: VIDEO_KEY };
   // プレイリストの URL に .m3u8 が付かない配信（/media/noext/master など）。
   const name = modes.has('noext') && !/\.[a-z0-9]+$/.test(file) ? `${file}.m3u8` : file;
@@ -41,6 +48,7 @@ function videoResponse(mode, file, req, counts = new Map()) {
     if (modes.has('drm')) text = text.replace('#EXT-X-INDEPENDENT-SEGMENTS', '#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="skd://key",KEYFORMAT="com.apple.streamingkeydelivery",KEYFORMATVERSIONS="1"');
     // 鍵をそのまま配る（DRM ではない）SAMPLE-AES。
     if (modes.has('sample')) text = text.replace('#EXT-X-INDEPENDENT-SEGMENTS', '#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="key.bin",IV=0x' + VIDEO_IV);
+    if (modes.has('badseg')) text = text.replace(/^(segment-.*\.ts)$/gm, '$1?token=secret');
     if (modes.has('live')) text = text.replace('#EXT-X-PLAYLIST-TYPE:VOD\n', '').replace('#EXT-X-ENDLIST', '');
     body = Buffer.from(text);
   }
@@ -158,6 +166,7 @@ export async function startServers() {
       const [, , mode, ...rest] = p.split('/');
       const r = videoResponse(mode, rest.join('/'), req, state.counts);
       state.videoRequests.push({ path: p, referer: req.headers.referer ?? null, cookie: req.headers.cookie ?? null });
+      if (r.location) return send(r.status, 'text/plain', '', { Location: r.location });
       if (r.status !== 200) return send(r.status, 'text/plain', 'no');
       const body = r.partial ? r.body.subarray(0, Math.floor(r.body.length / 2)) : r.body;
       const reply = () => send(r.partial ? 206 : 200, r.type, body, { 'Content-Length': body.length });
