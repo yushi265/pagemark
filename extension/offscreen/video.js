@@ -1,7 +1,7 @@
 import * as mb from '../vendor/mediabunny.js';
 import { PagemarkDb } from '../lib/db.js';
 import { Mp4EncryptionScanner, assertReachable } from '../lib/media-policy.js';
-import { wholePlaylistFetch } from '../lib/hls-playlist.js';
+import { wholePlaylistFetch, withBody } from '../lib/hls-playlist.js';
 
 // ダウンロードフォルダへ保存するときは、ここで組み立ててから Service Worker に downloads.download を頼む。
 // 組み立てたファイルはディスク上の OPFS に置き、メモリに全体を持たない。
@@ -65,10 +65,7 @@ async function fetchWithStallTimeout(input, init = {}) {
       },
     }),
   );
-  const wrapped = new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
-  // 転送後の URL は、プレイリストの相対 URI を解決するのに使われる。
-  Object.defineProperty(wrapped, 'url', { value: res.url });
-  return wrapped;
+  return withBody(res, body);
 }
 
 // Service Worker が保存の前に確かめた後でも、プレイリストが差し替わって別の先を指すことがあるので、取りに行くたびに確かめる。
@@ -151,10 +148,11 @@ function progressReporter(id) {
 }
 
 async function convertHls(job, writable, signal, report) {
+  // 確かめた画質だけをマスターに残すので、Mediabunny が選ぶ映像は 1 つになり、確かめていない画質は読まない。
   const input = new mb.Input({
     formats: [new mb.HlsInputFormat(), ...mb.ALL_FORMATS],
     source: new mb.UrlSource(job.sourceUrl, {
-      fetchFn: wholePlaylistFetch(fetcherFor(job), job.sourceUrl),
+      fetchFn: wholePlaylistFetch(fetcherFor(job), job.sourceUrl, job.variant),
       // 中止した後や、取りに行ってはいけない先だったとき、プレイリストが読めない形だったときは取り直さない。
       getRetryDelay: (n, error) =>
         n < 3 && !signal.aborted && !['UnreachableTargetError', 'PlaylistError'].includes(error?.name) ? 2 ** n : null,
@@ -165,24 +163,7 @@ async function convertHls(job, writable, signal, report) {
   const stop = () => input.dispose();
   signal.addEventListener('abort', stop);
   try {
-    // Mediabunny に任せると、帯域が同じ画質どうしで Service Worker が確かめたのと別の画質を選ぶことがある。
-    // 確かめた画質（解像度と帯域）に一番近い映像と、それと組になる音声だけを残す。
-    // RESOLUTION の無いプレイリストでは寸法をすぐには返せないので、寸法は非同期で読み、読めなければ帯域だけで比べる。
-    const want = job.variant;
-    const sameSize = async (t) => {
-      if (!want?.width) return false;
-      try {
-        return (await t.getDisplayWidth()) === want.width && (await t.getDisplayHeight()) === want.height;
-      } catch {
-        return false;
-      }
-    };
-    const video = await input.getPrimaryVideoTrack({
-      sortBy: async (t) => {
-        const bitrate = (await t.getBitrate()) ?? 0;
-        return [(await sameSize(t)) ? 0 : 1, want && bitrate === want.bandwidth ? 0 : 1, -bitrate];
-      },
-    });
+    const video = await input.getPrimaryVideoTrack();
     const audio = video ? await video.getPrimaryPairableAudioTrack() : await input.getPrimaryAudioTrack();
     const keep = (track) => (track === video || track === audio ? {} : { discard: true });
     const output = new mb.Output({ format: new mb.Mp4OutputFormat(), target: new mb.StreamTarget(writable, { chunked: true }) });
