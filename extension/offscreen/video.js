@@ -2,6 +2,7 @@ import * as mb from '../vendor/mediabunny.js';
 import { PagemarkDb } from '../lib/db.js';
 import { Mp4EncryptionScanner, assertReachable } from '../lib/media-policy.js';
 import { wholePlaylistFetch, withBody } from '../lib/hls-playlist.js';
+import { traceFetch, redactUrls } from '../lib/fetch-trace.js';
 
 // ダウンロードフォルダへ保存するときは、ここで組み立ててから Service Worker に downloads.download を頼む。
 // 組み立てたファイルはディスク上の OPFS に置き、メモリに全体を持たない。
@@ -149,10 +150,11 @@ function progressReporter(id) {
 
 async function convertHls(job, writable, signal, report) {
   // 確かめた画質だけをマスターに残すので、Mediabunny が選ぶ映像は 1 つになり、確かめていない画質は読まない。
+  const trace = traceFetch(wholePlaylistFetch(fetcherFor(job), job.sourceUrl, job.variant));
   const input = new mb.Input({
     formats: [new mb.HlsInputFormat(), ...mb.ALL_FORMATS],
     source: new mb.UrlSource(job.sourceUrl, {
-      fetchFn: wholePlaylistFetch(fetcherFor(job), job.sourceUrl, job.variant),
+      fetchFn: trace.fetchFn,
       // 中止した後や、取りに行ってはいけない先だったとき、プレイリストが読めない形だったときは取り直さない。
       getRetryDelay: (n, error) =>
         n < 3 && !signal.aborted && !['UnreachableTargetError', 'PlaylistError'].includes(error?.name) ? 2 ** n : null,
@@ -180,7 +182,10 @@ async function convertHls(job, writable, signal, report) {
     }
   } catch (e) {
     if (signal.aborted) throw new Canceled();
-    throw e;
+    // 履歴に出すのと同じ、URL を伏せた説明だけをコンソールにも出す（配信元の URL は人に見せられないことがある）。
+    const message = trace.explain(e);
+    console.warn(`pagemark: 動画を保存できませんでした: ${message}`, trace.recent());
+    throw new Error(message);
   } finally {
     signal.removeEventListener('abort', stop);
     input.dispose();
@@ -254,7 +259,7 @@ async function run(job, signal) {
     if (dest?.discard) await dest.discard();
     if (e instanceof Canceled) return { cancelled: true };
     if (e instanceof Refused) return { ok: false, reason: e.reason };
-    return { ok: false, error: String(e?.message ?? e) };
+    return { ok: false, error: redactUrls(e?.message ?? e) };
   }
 }
 
