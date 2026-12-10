@@ -72,9 +72,22 @@ export function normalizePlaylist(text, baseUrl) {
   return `${out.join('\n')}\n`;
 }
 
+// 音声のグループ名は #EXT-X-DEFINE の変数で書かれることがあり、Mediabunny は置き換えてから画質と音声を組にする。
+// 同じ組み方をしないと、保存前の確認と保存とで組になる音声が食い違う。IMPORT・QUERYPARAM の変数はここでは値が分からないので残す。
+function substituter(lines) {
+  const values = new Map();
+  for (const line of lines) {
+    if (!line.startsWith('#EXT-X-DEFINE:')) continue;
+    const attrs = parseAttributes(tagValue(line, '#EXT-X-DEFINE'));
+    if (attrs.NAME !== undefined && attrs.VALUE !== undefined) values.set(attrs.NAME, attrs.VALUE);
+  }
+  return (value) => value?.replace(/\{\$([A-Za-z0-9_-]+)\}/g, (raw, name) => values.get(name) ?? raw) ?? null;
+}
+
 export function parsePlaylist(text, baseUrl) {
   const lines = normalizePlaylist(text, baseUrl).split('\n').filter(Boolean);
   const resolve = (uri) => new URL(uri, baseUrl).href;
+  const substitute = substituter(lines);
 
   if (lines.some((l) => l.startsWith('#EXT-X-STREAM-INF:'))) {
     const variants = [];
@@ -92,11 +105,11 @@ export function parsePlaylist(text, baseUrl) {
           bandwidth: Number(attrs.BANDWIDTH) || 0,
           width: width || null,
           height: height || null,
-          audioGroup: attrs.AUDIO ?? null,
+          audioGroup: substitute(attrs.AUDIO),
         });
       } else if (line.startsWith('#EXT-X-MEDIA:')) {
         const attrs = parseAttributes(tagValue(line, '#EXT-X-MEDIA'));
-        if (attrs.URI) renditions.push({ type: attrs.TYPE, groupId: attrs['GROUP-ID'] ?? null, url: resolve(attrs.URI) });
+        if (attrs.URI) renditions.push({ type: attrs.TYPE, groupId: substitute(attrs['GROUP-ID']), url: resolve(attrs.URI) });
       } else if (line.startsWith('#EXT-X-SESSION-KEY:')) {
         sessionKeys.push(keyOf(parseAttributes(tagValue(line, '#EXT-X-SESSION-KEY')), baseUrl));
       }
@@ -155,11 +168,18 @@ function chosenVariant(variants, want) {
   return (want && variants.find(same)) ?? bestVariant(variants);
 }
 
+// 値の分からない変数が残ったグループ名は、組になるかを決められないので、消さずに残す。
+export function pairs(audioGroup, groupId) {
+  if (audioGroup === null || groupId === null) return false;
+  return audioGroup === groupId || audioGroup.includes('{$') || groupId.includes('{$');
+}
+
 // CODECS の無いマスターでは、Mediabunny はコーデックを知るために全部の画質（I フレームだけの画質も）の最初のセグメントを読みに行き、
 // 確かめていない画質が動画でないものを返すだけで保存全体が失敗する。確かめた画質と、それと組になる音声だけを残す。
 // 映像の別アングル（TYPE=VIDEO）や字幕は、保存前の確認で見ていないので残さない。
 function onlyVariant(text, variant) {
   const lines = text.split('\n').filter(Boolean);
+  const substitute = substituter(lines);
   const out = [];
   let index = -1;
   for (let i = 0; i < lines.length; i++) {
@@ -170,7 +190,7 @@ function onlyVariant(text, variant) {
       i++;
     } else if (line.startsWith('#EXT-X-MEDIA:')) {
       const attrs = parseAttributes(tagValue(line, '#EXT-X-MEDIA'));
-      if (attrs.TYPE === 'AUDIO' && variant.audioGroup !== null && attrs['GROUP-ID'] === variant.audioGroup) out.push(line);
+      if (attrs.TYPE === 'AUDIO' && pairs(variant.audioGroup, substitute(attrs['GROUP-ID']))) out.push(line);
     } else if (!line.startsWith('#EXT-X-I-FRAME-STREAM-INF:')) {
       out.push(line);
     }
@@ -206,7 +226,7 @@ export function wholePlaylistFetch(fetchFn, masterUrl, want = null) {
       if (variant) {
         text = onlyVariant(text, variant);
         playlists.add(variant.url);
-        for (const r of parsed.renditions) if (r.type === 'AUDIO' && r.groupId === variant.audioGroup) playlists.add(r.url);
+        for (const r of parsed.renditions) if (r.type === 'AUDIO' && pairs(variant.audioGroup, r.groupId)) playlists.add(r.url);
       }
     }
     return withBody(res, text, {

@@ -248,6 +248,16 @@ playlist-3.m3u8
     expect(requests.filter((u) => u.includes('/low/') || u.includes('/audio-lo/'))).toEqual([]);
   });
 
+  it('音声のグループ名を #EXT-X-DEFINE の変数で書いたマスターでも、組になる音声を残す', async () => {
+    const defined = master
+      .replace('#EXTM3U\n', '#EXTM3U\n#EXT-X-DEFINE:NAME="aud",VALUE="hi"\n')
+      .replace('AUDIO="hi"', 'AUDIO="{$aud}"');
+    const { fetchFn, requests } = origin((url) => (url === MASTER ? [defined, { type: 'application/vnd.apple.mpegurl' }] : routes(url)));
+    const counts = await packetsRead(MASTER, fetchFn, { width: 640, height: 360, bandwidth: 900000 });
+    expect(counts).toEqual(expect.arrayContaining([expect.stringMatching(/^video:[1-9]/), expect.stringMatching(/^audio:[1-9]/)]));
+    expect(requests.filter((u) => u.includes('/low/') || u.includes('/audio-lo/'))).toEqual([]);
+  });
+
   it('確かめた画質がマスターから消えていたら、保存前の確認と同じく最高画質を選ぶ', async () => {
     const { fetchFn, requests } = origin(routes);
     await packetsRead(MASTER, fetchFn, { width: 1920, height: 1080, bandwidth: 5000000 });
